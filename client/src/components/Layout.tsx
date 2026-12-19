@@ -60,7 +60,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </NavLink>
 
           <div className="nav-section-label">Floor &amp; Barcoding</div>
-          <NavLink to="/scan" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+          <NavLink
+            to="/scan"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+          >
             <QrCode size={18} />
             <span>QR Stock Scanner</span>
           </NavLink>
@@ -136,7 +141,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
 
           <div className="topbar-right">
-            <NavLink to="/scan" className="btn btn-primary btn-sm" id="topbar-qr-scan-btn">
+            <NavLink
+              to="/scan"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-primary btn-sm"
+              id="topbar-qr-scan-btn"
+            >
               <QrCode size={15} />
               Scan QR Code
             </NavLink>
@@ -148,7 +159,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
       {/* Mobile Bottom Navigation */}
       <nav className="mobile-bottom-nav no-print" aria-label="Mobile navigation">
-        <NavLink to="/scan" className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}`}>
+        <NavLink
+          to="/scan"
+          target="_blank"
+          rel="noopener noreferrer"
+          className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}`}
+        >
           <QrCode size={20} />
           <span>Scan</span>
         </NavLink>

@@ -467,17 +467,12 @@ itemsRouter.post('/by-code/:code/quantity', attachOptionalUser, async (req, res)
       return;
     }
   }
-  if (!actor) {
-    res.status(401).json({ error: 'Please sign in or enter your 4-digit staff PIN to update stock.' });
-    return;
-  }
-
   const result = await updateItemQuantity({
     itemId: item.id,
     newQuantity: parsed.data.new_quantity,
     actionType: 'qr_update',
-    userId: actor.id,
-    actorName: actor.name,
+    userId: actor ? actor.id : null,
+    actorName: actor ? actor.name : 'QR Floor Scan',
     notes: parsed.data.notes,
   });
   res.json(result);

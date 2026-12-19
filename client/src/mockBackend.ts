@@ -1081,7 +1081,7 @@ function performQuantityUpdate(
   itemId: number,
   newQuantity: number,
   actionType: 'qr_update' | 'manual_adjust' | 'restock',
-  actor: AuthUser,
+  actor: { id: number | null; name: string },
   notes = ''
 ) {
   const raw = st.items.find((i) => i.id === itemId && i.is_active === 1);
@@ -1433,13 +1433,16 @@ export async function handleMockApi<T>(path: string, options: RequestInit = {}):
       (i) => i.is_active === 1 && (i.qr_code.toLowerCase() === code || i.barcode_value.toLowerCase() === code)
     );
     if (!raw) throw httpError(`Line item not found for code "${decodeURIComponent(byCodeQtyMatch[1])}".`, 404);
-    let actor = user;
-    if (!actor && body.pin) {
-      const pinMatch = st.users.find((u) => u.is_active === 1 && u.has_pin === 1 && u.pin === String(body.pin).trim());
+    let actor: { id: number | null; name: string } | null = user;
+    const suppliedPin = String(body.pin || '').trim();
+    if (!actor && suppliedPin) {
+      const pinMatch = st.users.find((u) => u.is_active === 1 && u.has_pin === 1 && u.pin === suppliedPin);
       if (!pinMatch) throw httpError('Invalid 4-digit staff PIN.', 401);
       actor = toAuthUser(pinMatch);
     }
-    if (!actor) throw httpError('Please sign in or enter your 4-digit staff PIN to update stock.', 401);
+    if (!actor) {
+      actor = { id: null, name: 'QR Floor Scan' };
+    }
     return performQuantityUpdate(st, raw.id, Number(body.new_quantity), 'qr_update', actor, String(body.notes || '')) as T;
   }
 

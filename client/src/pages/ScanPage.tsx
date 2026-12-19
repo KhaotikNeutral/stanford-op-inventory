@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { Html5Qrcode } from 'html5-qrcode';
 import {
@@ -13,17 +13,16 @@ import {
   Mail,
   ArrowLeft,
   MapPin,
-  KeyRound,
+  ChevronRight,
   ClipboardList,
 } from 'lucide-react';
-import { apiRequest, formatTimestamp, IS_STATIC_DEMO } from '../api';
-import type { InventoryItem, QuantityUpdateResponse, StockTransaction } from '../types';
+import { apiRequest } from '../api';
+import type { InventoryItem, QuantityUpdateResponse, Site } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { StockMeter, StockStatusBadge } from '../components/StockBadges';
 
 function extractQrCodeFromScan(raw: string): string {
   const trimmed = raw.trim();
-  // If scanned QR encodes full URL like https://server/#/scan/OP-PAL-0001
   const match = trimmed.match(/\/scan\/([^/?#]+)/i);
   if (match && match[1]) {
     return decodeURIComponent(match[1]);
@@ -36,36 +35,42 @@ export const ScanPage: React.FC = () => {
   const navigate = useNavigate();
   const { user, refreshPendingCount } = useAuth();
 
-  // Scanner Hub state (when no :code in URL)
+  // Standalone Scanner & Full Inventory Search state (when no :code in URL)
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState('');
-  const [manualCode, setManualCode] = useState('');
-  const [quickItems, setQuickItems] = useState<InventoryItem[]>([]);
-  const [searchFilter, setSearchFilter] = useState('');
+  const [allItems, setAllItems] = useState<InventoryItem[]>([]);
+  const [sites, setSites] = useState<Site[]>([]);
+  const [loadingList, setLoadingList] = useState(false);
+  const [selectedHub, setSelectedHub] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const scannerRef = useRef<Html5Qrcode | null>(null);
 
   // Scanned Line Item state (when :code is present)
   const [item, setItem] = useState<InventoryItem | null>(null);
-  const [recentTx, setRecentTx] = useState<StockTransaction[]>([]);
   const [loadingItem, setLoadingItem] = useState(false);
   const [itemError, setItemError] = useState('');
   const [quantity, setQuantity] = useState<number>(0);
-  const [notes, setNotes] = useState('');
-  const [staffPin, setStaffPin] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [updateResult, setUpdateResult] = useState<QuantityUpdateResponse | null>(null);
 
-  // Load quick-pick item list on Scanner Hub
+  // Load full active inventory and SHC hub list on /scan
   useEffect(() => {
-    if (!code) {
-      apiRequest<{ items: InventoryItem[] }>('/api/items')
-        .then((res) => setQuickItems(res.items))
-        .catch(() => {});
-    }
+    if (code) return;
+    setLoadingList(true);
+    Promise.all([
+      apiRequest<{ items: InventoryItem[] }>('/api/items'),
+      apiRequest<{ sites: Site[] }>('/api/items/meta'),
+    ])
+      .then(([itemsRes, metaRes]) => {
+        setAllItems(itemsRes.items);
+        setSites(metaRes.sites);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingList(false));
   }, [code]);
 
-  // Load specific item when :code route param changes
+  // Load single line item when :code route param changes
   useEffect(() => {
     if (!code) {
       setItem(null);
@@ -77,13 +82,10 @@ export const ScanPage: React.FC = () => {
     setSaveError('');
     setUpdateResult(null);
 
-    apiRequest<{ item: InventoryItem; recentTransactions: StockTransaction[] }>(
-      `/api/items/by-code/${encodeURIComponent(code)}`
-    )
+    apiRequest<{ item: InventoryItem }>(`/api/items/by-code/${encodeURIComponent(code)}`)
       .then((res) => {
         setItem(res.item);
         setQuantity(res.item.on_hand_quantity);
-        setRecentTx(res.recentTransactions);
       })
       .catch((err) => {
         setItem(null);
@@ -120,6 +122,7 @@ export const ScanPage: React.FC = () => {
             .stop()
             .then(() => html5Qr.clear())
             .catch(() => {});
+          scannerRef.current = null;
           setCameraActive(false);
           navigate(`/scan/${encodeURIComponent(parsedCode)}`);
         },
@@ -128,11 +131,12 @@ export const ScanPage: React.FC = () => {
         }
       );
     } catch (err) {
+      scannerRef.current = null;
       setCameraActive(false);
       setCameraError(
         err instanceof Error
-          ? `Camera unavailable (${err.message}). You can still scan using your phone's native camera app or look up the QR code below.`
-          : 'Camera unavailable in this browser.'
+          ? `Camera unavailable (${err.message}). Scan using your phone's native camera app or search the full inventory list below.`
+          : "Camera unavailable in this browser. Search the full inventory list below or use your phone's native camera app."
       );
     }
   };
@@ -140,17 +144,62 @@ export const ScanPage: React.FC = () => {
   const stopCamera = async () => {
     if (scannerRef.current) {
       await scannerRef.current.stop().catch(() => {});
-      scannerRef.current.clear();
+      try {
+        scannerRef.current.clear();
+      } catch {
+        // Ignore clear errors if already stopped
+      }
       scannerRef.current = null;
     }
     setCameraActive(false);
   };
 
-  const handleManualLookup = (e: React.FormEvent) => {
+  const hubCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const it of allItems) {
+      counts[it.site_code] = (counts[it.site_code] || 0) + 1;
+    }
+    return counts;
+  }, [allItems]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allItems.filter((it) => {
+      if (selectedHub !== 'all' && it.site_code !== selectedHub) return false;
+      if (!q) return true;
+      return (
+        it.title.toLowerCase().includes(q) ||
+        it.product_number.toLowerCase().includes(q) ||
+        it.qr_code.toLowerCase().includes(q) ||
+        (it.barcode_value || '').toLowerCase().includes(q) ||
+        it.bin_location.toLowerCase().includes(q) ||
+        it.type_of_brace.toLowerCase().includes(q) ||
+        it.site_code.toLowerCase().includes(q) ||
+        it.site_name.toLowerCase().includes(q)
+      );
+    });
+  }, [allItems, selectedHub, searchQuery]);
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = extractQrCodeFromScan(manualCode);
-    if (cleaned) {
-      navigate(`/scan/${encodeURIComponent(cleaned)}`);
+    const cleaned = extractQrCodeFromScan(searchQuery);
+    if (!cleaned) return;
+    const lower = cleaned.toLowerCase();
+    const exactMatch = allItems.find(
+      (it) =>
+        it.qr_code.toLowerCase() === lower ||
+        (it.barcode_value && it.barcode_value.toLowerCase() === lower)
+    );
+    if (exactMatch) {
+      navigate(`/scan/${encodeURIComponent(exactMatch.qr_code)}`);
+      return;
+    }
+    if (filteredItems.length === 1) {
+      navigate(`/scan/${encodeURIComponent(filteredItems[0].qr_code)}`);
+      return;
+    }
+    if (/^OP-[A-Z0-9]+-\d+$/i.test(cleaned)) {
+      navigate(`/scan/${encodeURIComponent(cleaned.toUpperCase())}`);
     }
   };
 
@@ -167,21 +216,15 @@ export const ScanPage: React.FC = () => {
           body: JSON.stringify({
             new_quantity: quantity,
             action_type: 'qr_update',
-            notes,
-            pin: !user && staffPin ? staffPin : undefined,
           }),
         }
       );
       setItem(res.item);
       setQuantity(res.item.on_hand_quantity);
-      setNotes('');
       setUpdateResult(res);
-      await refreshPendingCount();
-      // Reload recent tx
-      const refreshed = await apiRequest<{ recentTransactions: StockTransaction[] }>(
-        `/api/items/by-code/${encodeURIComponent(item.qr_code)}`
-      );
-      setRecentTx(refreshed.recentTransactions);
+      if (user) {
+        await refreshPendingCount();
+      }
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to update quantity');
     } finally {
@@ -189,141 +232,183 @@ export const ScanPage: React.FC = () => {
     }
   };
 
-  // ==================== VIEW A: QR SCANNER HUB ====================
+  // ==================== VIEW A: STANDALONE QR SCANNER & FULL INVENTORY SEARCH ====================
   if (!code) {
-    const filteredQuick = quickItems.filter((it) => {
-      if (!searchFilter.trim()) return true;
-      const q = searchFilter.toLowerCase();
-      return (
-        it.title.toLowerCase().includes(q) ||
-        it.product_number.toLowerCase().includes(q) ||
-        it.qr_code.toLowerCase().includes(q) ||
-        it.bin_location.toLowerCase().includes(q)
-      );
-    });
-
     return (
       <div className="scan-container">
-        <div className="page-header">
-          <div>
-            <h1 className="page-title">Mobile QR Stock Scanner</h1>
-            <p className="page-subtitle">
-              Scan any line-item QR label with your phone camera to adjust on-hand stock immediately.
-            </p>
-          </div>
-        </div>
-
-        <div className="card" style={{ marginBottom: 18 }}>
-          <div className="card-header">
-            <h2 className="card-title">
-              <Camera size={17} color="var(--brand-primary)" />
-              Live Camera QR Reader
-            </h2>
-            {cameraActive ? (
-              <button type="button" className="btn btn-danger-outline btn-sm" onClick={stopCamera}>
-                <CameraOff size={15} /> Stop Camera
-              </button>
-            ) : (
-              <button type="button" id="btn-start-camera" className="btn btn-primary btn-sm" onClick={startCamera}>
-                <Camera size={15} /> Start Camera
-              </button>
-            )}
-          </div>
+        <div className="card" style={{ marginBottom: 16 }}>
           <div className="card-body">
-            {cameraError && <div className="alert-banner warn">{cameraError}</div>}
-            <div className="qr-camera-frame">
-              <div id="qr-reader-region" style={{ width: '100%' }} />
-              {!cameraActive && (
-                <div style={{ textAlign: 'center', padding: 28 }}>
-                  <QrCode size={48} style={{ opacity: 0.6, marginBottom: 10 }} />
-                  <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 4 }}>
-                    Ready to Scan O&amp;P Bin QR Labels
-                  </div>
-                  <div style={{ fontSize: 13, color: '#94a3b8', maxWidth: 360, margin: '0 auto 14px' }}>
-                    Point your phone camera at any printed QR code, or open a QR link directly from your phone&apos;s native Camera app.
-                  </div>
-                  <button type="button" className="btn btn-primary" onClick={startCamera}>
-                    <Camera size={16} /> Launch Camera Scanner
-                  </button>
-                </div>
-              )}
+            <div style={{ marginBottom: 14 }}>
+              <h1 style={{ margin: '0 0 4px', fontSize: 21, fontWeight: 800 }}>
+                Scan QR or Search Inventory
+              </h1>
+              <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)' }}>
+                Scan a bin QR code or search any item below to update its on-hand stock.
+              </p>
             </div>
 
-            <form onSubmit={handleManualLookup} style={{ display: 'flex', gap: 10, marginTop: 16 }}>
-              <input
-                id="manual-qr-input"
-                type="text"
-                className="input mono"
-                placeholder="Enter QR code or legacy barcode (e.g. OP-PAL-0004 or 2314539366)"
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value)}
-              />
-              <button type="submit" id="btn-lookup-qr" className="btn btn-primary">
-                Open Item
-              </button>
+            <form onSubmit={handleSearchSubmit} style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+              <div className="search-input-wrap" style={{ flex: 1, minWidth: 0 }}>
+                <Search size={16} />
+                <input
+                  id="scan-search-input"
+                  type="search"
+                  className="input"
+                  placeholder="Search full inventory by name, SKU, QR code, bin, or hub…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </div>
+              {cameraActive ? (
+                <button
+                  type="button"
+                  id="btn-stop-camera"
+                  className="btn btn-danger-outline"
+                  onClick={stopCamera}
+                >
+                  <CameraOff size={16} />
+                  <span>Stop</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  id="btn-start-camera"
+                  className="btn btn-primary"
+                  onClick={startCamera}
+                >
+                  <Camera size={16} />
+                  <span>Scan QR</span>
+                </button>
+              )}
             </form>
+
+            {cameraError && (
+              <div className="alert-banner warn" style={{ marginTop: 12, marginBottom: 0 }}>
+                {cameraError}
+              </div>
+            )}
+
+            {/* Always mounted so Html5Qrcode immediately finds #qr-reader-region when starting */}
+            <div
+              className="qr-camera-frame"
+              style={{ display: cameraActive ? 'block' : 'none', marginTop: 12, minHeight: 220 }}
+            >
+              <div id="qr-reader-region" style={{ width: '100%' }} />
+            </div>
+
+            {/* Compact Hub Filter Pills */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 14 }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${selectedHub === 'all' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setSelectedHub('all')}
+              >
+                All Hubs ({allItems.length})
+              </button>
+              {sites.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`btn btn-sm ${selectedHub === s.code ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setSelectedHub(s.code)}
+                  title={s.name}
+                >
+                  {s.code} ({hubCounts[s.code] || 0})
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        {/* Manual Inventory List Fallback (matches PowerApps Home -> Inventory List) */}
+        {/* Full Inventory Search Results */}
         <div className="card">
           <div className="card-header">
             <h2 className="card-title">
-              <Search size={17} color="var(--brand-primary)" />
-              Quick Item Lookup ({filteredQuick.length})
+              <QrCode size={16} color="var(--brand-primary)" />
+              {filteredItems.length === allItems.length
+                ? `All Line Items (${allItems.length})`
+                : `Matching Items (${filteredItems.length} of ${allItems.length})`}
             </h2>
+            {(searchQuery || selectedHub !== 'all') && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedHub('all');
+                }}
+              >
+                Clear Filter
+              </button>
+            )}
           </div>
-          <div className="card-body" style={{ paddingTop: 14 }}>
-            <div className="search-input-wrap" style={{ marginBottom: 14 }}>
-              <Search size={16} />
-              <input
-                type="text"
-                className="input"
-                placeholder="Search by brace name, SKU, bin location, or QR code…"
-                value={searchFilter}
-                onChange={(e) => setSearchFilter(e.target.value)}
-              />
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {filteredQuick.slice(0, 12).map((it) => (
-                <Link
-                  key={it.id}
-                  to={`/scan/${encodeURIComponent(it.qr_code)}`}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    padding: '12px 14px',
-                    borderRadius: 10,
-                    border: '1px solid var(--border-subtle)',
-                    background: 'var(--bg-surface)',
-                    color: 'inherit',
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div className="item-cell-title">{it.title}</div>
-                    <div className="item-cell-sub">
-                      <span className="mono">{it.qr_code}</span> &middot; {it.site_code} &middot; {it.bin_location}
+          <div className="card-body" style={{ paddingTop: 12 }}>
+            {loadingList ? (
+              <div style={{ textAlign: 'center', padding: 28, color: 'var(--text-muted)', fontSize: 13.5 }}>
+                Loading inventory list…
+              </div>
+            ) : filteredItems.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: 28, color: 'var(--text-muted)', fontSize: 13.5 }}>
+                No line items matched your search. Try another name, SKU, QR code, or hub.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {filteredItems.map((it) => (
+                  <Link
+                    key={it.id}
+                    to={`/scan/${encodeURIComponent(it.qr_code)}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      padding: '12px 14px',
+                      borderRadius: 10,
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--bg-surface)',
+                      color: 'inherit',
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="item-cell-title" style={{ marginBottom: 2 }}>
+                        {it.title}
+                      </div>
+                      <div
+                        className="item-cell-sub"
+                        style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}
+                      >
+                        <span className="mono" style={{ fontWeight: 600, color: 'var(--brand-primary)' }}>
+                          {it.qr_code}
+                        </span>
+                        <span>&middot;</span>
+                        <span style={{ fontWeight: 600 }}>{it.site_code}</span>
+                        <span>&middot;</span>
+                        <span>{it.bin_location}</span>
+                      </div>
                     </div>
-                  </div>
-                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                    <div className="mono" style={{ fontWeight: 700, fontSize: 15 }}>
-                      {it.on_hand_quantity} {it.unit_of_issue}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                      <div style={{ textAlign: 'right' }}>
+                        <div className="mono" style={{ fontWeight: 700, fontSize: 15 }}>
+                          {it.on_hand_quantity} {it.unit_of_issue}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 3 }}>
+                          Par {it.reorder_limit}
+                        </div>
+                        <StockStatusBadge status={it.quantity_status} />
+                      </div>
+                      <ChevronRight size={18} color="var(--text-muted)" />
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Par {it.reorder_limit}</div>
-                  </div>
-                </Link>
-              ))}
-            </div>
+                  </Link>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>
     );
   }
 
-  // ==================== VIEW B: SCANNED LINE ITEM QUICK UPDATE ====================
+  // ==================== VIEW B: SIMPLIFIED STANDALONE ITEM STOCK UPDATE ====================
   if (loadingItem) {
     return (
       <div className="scan-container">
@@ -344,8 +429,8 @@ export const ScanPage: React.FC = () => {
             <div>{itemError || `No item matched QR code "${code}".`}</div>
           </div>
         </div>
-        <Link to="/scan" className="btn btn-primary">
-          <ArrowLeft size={16} /> Back to QR Scanner
+        <Link to="/scan" className="btn btn-primary" style={{ width: '100%' }}>
+          <Search size={16} /> Search Inventory / Scan Again
         </Link>
       </div>
     );
@@ -356,16 +441,7 @@ export const ScanPage: React.FC = () => {
 
   return (
     <div className="scan-container">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-        <Link to="/scan" className="btn btn-secondary btn-sm">
-          <ArrowLeft size={15} /> Scan Another Item
-        </Link>
-        <span className="qr-chip">
-          <QrCode size={14} /> {item.qr_code}
-        </span>
-      </div>
-
-      {/* Confirmation Banner after saving */}
+      {/* Post-save Confirmation Banner (plain text only — no portal links) */}
       {updateResult && (
         <div className="alert-banner ok" id="scan-save-confirmation" style={{ flexDirection: 'column', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
@@ -379,8 +455,8 @@ export const ScanPage: React.FC = () => {
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 }}>
               <Mail size={15} />
               <span>
-                Low-stock par alert sent to <strong>{updateResult.emailAlert.recipientEmail}</strong> (
-                {updateResult.emailAlert.deliveryStatus === 'sent' ? 'SMTP Sent' : 'Logged in Alert Outbox'})
+                Low-stock par alert triggered for <strong>{updateResult.emailAlert.recipientEmail}</strong> (
+                {updateResult.emailAlert.deliveryStatus === 'sent' ? 'Email Sent' : 'Recorded in Alert Outbox'}).
               </span>
             </div>
           )}
@@ -388,39 +464,49 @@ export const ScanPage: React.FC = () => {
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 }}>
               <ClipboardList size={15} />
               <span>
-                Pending order{' '}
-                <Link to="/orders" style={{ fontWeight: 700, textDecoration: 'underline' }}>
-                  {updateResult.autoOrderCreated.order_number}
-                </Link>{' '}
-                queued for approval ({updateResult.autoOrderCreated.requested_quantity} {item.unit_of_issue}).
+                Automatic reorder request <strong>{updateResult.autoOrderCreated.order_number}</strong> queued for
+                approval ({updateResult.autoOrderCreated.requested_quantity} {item.unit_of_issue}).
               </span>
             </div>
           )}
         </div>
       )}
 
-      {/* Main Mobile Item Update Card */}
-      <div className="card" style={{ marginBottom: 18 }}>
+      {/* Main Single-Item Mobile Stock Update Card */}
+      <div className="card" style={{ marginBottom: 14 }}>
         <div className="card-body">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--brand-primary)', textTransform: 'uppercase' }}>
-                {item.type_of_brace} &middot; {item.site_name}
-              </div>
-              <h1 style={{ margin: '4px 0 6px', fontSize: 22, fontWeight: 800, lineHeight: 1.2 }}>
-                {item.title}
-              </h1>
-              <div style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-                <span className="mono">SKU: {item.product_number}</span>
-                <span>&middot;</span>
-                <span>{item.manufacturer || item.vendor}</span>
-                <span>&middot;</span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <MapPin size={13} /> {item.bin_location}
-                </span>
-              </div>
-            </div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              marginBottom: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span className="qr-chip">
+              <QrCode size={14} /> {item.qr_code}
+            </span>
             <StockStatusBadge status={item.quantity_status} />
+          </div>
+
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--brand-primary)', textTransform: 'uppercase' }}>
+              {item.type_of_brace} &middot; {item.site_name}
+            </div>
+            <h1 style={{ margin: '4px 0 6px', fontSize: 22, fontWeight: 800, lineHeight: 1.2 }}>
+              {item.title}
+            </h1>
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <span className="mono">SKU: {item.product_number}</span>
+              <span>&middot;</span>
+              <span>{item.manufacturer || item.vendor}</span>
+              <span>&middot;</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <MapPin size={13} /> {item.bin_location}
+              </span>
+            </div>
           </div>
 
           <div style={{ marginTop: 16 }}>
@@ -432,9 +518,17 @@ export const ScanPage: React.FC = () => {
             />
           </div>
 
-          <form onSubmit={handleSaveQuantity} style={{ marginTop: 20 }}>
-            <div style={{ textAlign: 'center', fontSize: 12.5, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-              New On-Hand Quantity ({item.unit_of_issue})
+          <form onSubmit={handleSaveQuantity} style={{ marginTop: 22 }}>
+            <div
+              style={{
+                textAlign: 'center',
+                fontSize: 12.5,
+                fontWeight: 700,
+                color: 'var(--text-muted)',
+                textTransform: 'uppercase',
+              }}
+            >
+              On-Hand Quantity ({item.unit_of_issue})
             </div>
 
             <div className="stepper-box">
@@ -483,69 +577,14 @@ export const ScanPage: React.FC = () => {
               <div className="alert-banner warn" style={{ marginBottom: 16 }}>
                 <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
                 <div>
-                  <strong>At or Below Par Limit ({item.reorder_limit} {item.unit_of_issue})</strong>
+                  <strong>
+                    At or Below Par Limit ({item.reorder_limit} {item.unit_of_issue})
+                  </strong>
                   <div style={{ fontSize: 12.5, marginTop: 2 }}>
                     {item.alert_email_sent === 0
-                      ? `Saving will automatically email ${item.effective_alert_email} and queue a pending reorder for approval.`
-                      : `Low-stock alert already sent for this cycle (will reset once replenished above ${item.reorder_limit} ${item.unit_of_issue}).`}
+                      ? `Saving will automatically email ${item.effective_alert_email} and queue a reorder request.`
+                      : `Low-stock alert already sent for this cycle (resets once replenished above ${item.reorder_limit} ${item.unit_of_issue}).`}
                   </div>
-                </div>
-              </div>
-            )}
-
-            <div className="form-field" style={{ marginBottom: 14 }}>
-              <label className="form-label" htmlFor="scan-notes">
-                Note (Optional — e.g. patient fitting, clinic room, shipment)
-              </label>
-              <input
-                id="scan-notes"
-                type="text"
-                className="input"
-                placeholder="Pulled for clinic fitting / restocked from shipment…"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-              />
-            </div>
-
-            {/* If scanning on a phone without an active session, allow instant 4-digit PIN */}
-            {!user && (
-              <div
-                style={{
-                  padding: 14,
-                  background: 'var(--bg-subtle)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 10,
-                  marginBottom: 14,
-                }}
-              >
-                <label
-                  className="form-label"
-                  htmlFor="scan-staff-pin"
-                  style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}
-                >
-                  <KeyRound size={15} color="var(--brand-primary)" />
-                  Enter Your 4-Digit Staff PIN to Confirm Update
-                </label>
-                <input
-                  id="scan-staff-pin"
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={6}
-                  className="input mono"
-                  placeholder="e.g. 3003"
-                  value={staffPin}
-                  onChange={(e) => setStaffPin(e.target.value.replace(/\D/g, ''))}
-                  required
-                />
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6, flexWrap: 'wrap', gap: 6 }}>
-                  <span className="form-help">
-                    {IS_STATIC_DEMO
-                      ? 'Demo PINs: 3003 Staff · 2002 Approver · 1001 Admin'
-                      : 'Enter your assigned 4-digit staff PIN to record this scan.'}
-                  </span>
-                  <Link to="/login" style={{ fontSize: 12, fontWeight: 600 }}>
-                    Sign In / Switch Account
-                  </Link>
                 </div>
               </div>
             )}
@@ -560,7 +599,7 @@ export const ScanPage: React.FC = () => {
               style={{ width: '100%' }}
             >
               {saving
-                ? 'Updating Central Server…'
+                ? 'Saving Quantity…'
                 : delta === 0
                   ? `Confirm Count (${quantity} ${item.unit_of_issue})`
                   : `Save Quantity (${delta > 0 ? `+${delta}` : delta} → ${quantity} ${item.unit_of_issue})`}
@@ -569,47 +608,9 @@ export const ScanPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Item Specs + Recent Scans */}
-      <div className="card">
-        <div className="card-header">
-          <h2 className="card-title">Recent Updates for This Line Item</h2>
-        </div>
-        {recentTx.length === 0 ? (
-          <div className="card-body" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-            No updates recorded yet.
-          </div>
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Change</th>
-                  <th>Staff</th>
-                  <th>Note</th>
-                  <th>Time</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentTx.slice(0, 5).map((tx) => (
-                  <tr key={tx.id}>
-                    <td className="mono">
-                      <strong>
-                        {tx.previous_quantity} &rarr; {tx.new_quantity}
-                      </strong>{' '}
-                      ({tx.delta > 0 ? `+${tx.delta}` : tx.delta})
-                    </td>
-                    <td>{tx.actor_name}</td>
-                    <td style={{ color: 'var(--text-secondary)' }}>{tx.notes || '—'}</td>
-                    <td style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                      {formatTimestamp(tx.created_at)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      <Link to="/scan" className="btn btn-secondary" style={{ width: '100%' }}>
+        <ArrowLeft size={16} /> Scan or Search Another Item
+      </Link>
     </div>
   );
 };

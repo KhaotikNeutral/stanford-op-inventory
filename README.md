@@ -28,9 +28,9 @@ When running in **GitHub Pages static mode**, changes persist in the phone/brows
   - Approved orders progress through **Mark Ordered** (tracks Vendor PO # & updates `Re-order Date`) and **Receive & Restock** (automatically increments `On-hand Quantity`, records `Last Re-stock Date`, and resets the low-stock email flag once replenished above par).
 - **Unique QR Code per Line Item & Printable Label Sheets (`/labels`)**:
   - Every line item receives a unique QR code (e.g., `OP-PAL-0001`) with high-contrast black-on-white printing and a 4-module quiet zone for fast phone camera scanning, plus legacy SharePoint barcode lookup (`Barcode Maker.xlsx`).
-- **Mobile Phone QR Scanning & Fast Stock Updates (`/scan`, `/scan/:code`)**:
-  - Employees scan any bin QR label with their phone's native camera app OR the built-in live camera QR scanner (`html5-qrcode`).
-  - Thumb-friendly `+` / `-` stepper, quick delta chips, persistent 30-day phone sessions, and optional **4-digit Staff PIN** confirmation.
+- **Simplified Standalone QR Stock Updates (`/scan`, `/scan/:code`)**:
+  - Employees scan any bin QR label with their phone's native camera app OR search the full inventory list across all 5 SHC hubs at `/scan` (built-in camera reader via `html5-qrcode` + hub filter pills).
+  - Opens a locked-down, single-purpose stock update page with a thumb-friendly `+` / `-` stepper and quick delta chips — **no sign-in, no PIN, and no links to the rest of the inventory management system** (automated low-stock email alerts and pending reorders still fire in the background).
 - **Automated Low-Stock Par-Limit Email Alerts (`/alerts`, `/settings`)**:
   - Per-item email override → Hub default email → Global fallback email.
   - Sends rich HTML + plain-text emails via standard SMTP (Office 365, Gmail, or internal relay) and deduplicates alerts (`alert_email_sent`) until restocked above par.

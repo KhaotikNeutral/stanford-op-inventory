@@ -83,7 +83,7 @@ export const DashboardPage: React.FC = () => {
           <Link to="/labels" className="btn btn-secondary">
             Print QR Labels
           </Link>
-          <Link to="/scan" className="btn btn-primary">
+          <Link to="/scan" target="_blank" rel="noopener noreferrer" className="btn btn-primary">
             <QrCode size={16} />
             Open QR Scanner
           </Link>
@@ -263,7 +263,12 @@ export const DashboardPage: React.FC = () => {
                         <StockStatusBadge status={it.quantity_status} />
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        <Link to={`/scan/${encodeURIComponent(it.qr_code)}`} className="btn btn-secondary btn-sm">
+                        <Link
+                          to={`/scan/${encodeURIComponent(it.qr_code)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn-secondary btn-sm"
+                        >
                           Update
                         </Link>
                       </td>

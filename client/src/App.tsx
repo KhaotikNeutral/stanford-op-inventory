@@ -29,23 +29,20 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   return <Layout>{children}</Layout>;
 };
 
-// Mobile QR scan routes work both when logged in (inside Layout) AND when scanned cold on a phone (with inline 4-digit PIN)
+// Standalone QR scan routes are always locked down to QR stock updates (no central portal nav or login links)
 const ScanWrapper: React.FC = () => {
-  const { user, loading } = useAuth();
+  const { loading } = useAuth();
+  const location = useLocation();
+  const isHub = location.pathname.replace(/\/+$/, '') === '/scan';
+
   if (loading) {
     return (
-      <div style={{ display: 'flex', minHeight: '100vh', alignItems: 'center', justifyContent: 'center' }}>
-        Loading QR Scanner…
+      <div style={{ display: 'flex', minHeight: '100vh', alignItems: 'center', justifyContent: 'center', color: '#475569' }}>
+        Loading QR Stock Update…
       </div>
     );
   }
-  if (user) {
-    return (
-      <Layout>
-        <ScanPage />
-      </Layout>
-    );
-  }
+
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg-canvas)' }}>
       <header
@@ -65,16 +62,35 @@ const ScanWrapper: React.FC = () => {
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.2 }}>Stanford Health Care</div>
-            <div style={{ fontSize: 11, color: '#cbd5e1' }}>O&amp;P Central Inventory</div>
+            <div style={{ fontSize: 11, color: '#cbd5e1' }}>QR Stock Update</div>
           </div>
         </div>
-        <Link
-          to="/login"
-          className="btn btn-secondary btn-sm"
-          style={{ background: 'rgba(255,255,255,0.12)', color: '#fff', borderColor: 'rgba(255,255,255,0.2)' }}
-        >
-          Central Portal
-        </Link>
+        {isHub ? (
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 700,
+              letterSpacing: '0.04em',
+              textTransform: 'uppercase',
+              color: '#cbd5e1',
+              background: 'rgba(255,255,255,0.1)',
+              border: '1px solid rgba(255,255,255,0.18)',
+              borderRadius: 999,
+              padding: '4px 10px',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            QR Mode
+          </span>
+        ) : (
+          <Link
+            to="/scan"
+            className="btn btn-secondary btn-sm"
+            style={{ background: 'rgba(255,255,255,0.12)', color: '#fff', borderColor: 'rgba(255,255,255,0.2)' }}
+          >
+            Search / Scan
+          </Link>
+        )}
       </header>
       <div style={{ padding: '18px 14px 40px' }}>
         <ScanPage />

@@ -466,6 +466,8 @@ export const InventoryPage: React.FC = () => {
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <Link
                         to={`/scan/${encodeURIComponent(it.qr_code)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         className="btn btn-secondary btn-sm"
                         style={{ marginRight: 6 }}
                       >
@@ -824,6 +826,8 @@ export const InventoryPage: React.FC = () => {
                 </button>
                 <Link
                   to={`/scan/${encodeURIComponent(qrModalItem.qr_code)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="btn btn-primary btn-sm"
                   onClick={() => setQrModalItem(null)}
                 >
