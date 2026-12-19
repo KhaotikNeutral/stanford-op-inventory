@@ -12,9 +12,18 @@ import {
   X,
   ExternalLink,
   CheckCircle2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import QRCode from 'qrcode';
-import { apiRequest, buildQrScanUrl, formatCurrency, formatDateOnly, IS_STATIC_DEMO } from '../api';
+import {
+  apiRequest,
+  buildQrScanUrl,
+  formatCurrency,
+  formatDateOnly,
+  IS_STATIC_DEMO,
+  resolveImageUrl,
+  validateImageFile,
+} from '../api';
 import type { InventoryItem, Site } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { StockMeter, StockStatusBadge } from '../components/StockBadges';
@@ -79,6 +88,13 @@ export const InventoryPage: React.FC = () => {
   const [form, setForm] = useState<ItemFormState>(() => emptyForm(sites[0]?.id || 1));
   const [formError, setFormError] = useState('');
   const [savingItem, setSavingItem] = useState(false);
+  const [pendingImageFile, setPendingImageFile] = useState<File | null>(null);
+  const [pendingImagePreview, setPendingImagePreview] = useState('');
+  const [removeImageFlag, setRemoveImageFlag] = useState(false);
+
+  const [imageModalItem, setImageModalItem] = useState<InventoryItem | null>(null);
+  const [imageModalBusy, setImageModalBusy] = useState(false);
+  const [imageModalError, setImageModalError] = useState('');
 
   const [qrModalItem, setQrModalItem] = useState<InventoryItem | null>(null);
   const [showCsvModal, setShowCsvModal] = useState(false);
@@ -89,6 +105,23 @@ export const InventoryPage: React.FC = () => {
   const [csvStatus, setCsvStatus] = useState('');
 
   const canManage = user?.role === 'admin' || user?.role === 'approver';
+
+  const clearPendingImage = useCallback(() => {
+    setPendingImagePreview((prev) => {
+      if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return '';
+    });
+    setPendingImageFile(null);
+    setRemoveImageFlag(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pendingImagePreview.startsWith('blob:')) {
+        URL.revokeObjectURL(pendingImagePreview);
+      }
+    };
+  }, [pendingImagePreview]);
 
   const loadMeta = useCallback(async () => {
     const meta = await apiRequest<{
@@ -136,6 +169,7 @@ export const InventoryPage: React.FC = () => {
     setEditingItem(null);
     setForm(emptyForm(selectedSiteId || sites[0]?.id || 1));
     setFormError('');
+    clearPendingImage();
     setShowItemModal(true);
   };
 
@@ -160,7 +194,89 @@ export const InventoryPage: React.FC = () => {
       notes: it.notes,
     });
     setFormError('');
+    clearPendingImage();
     setShowItemModal(true);
+  };
+
+  const closeItemModal = () => {
+    clearPendingImage();
+    setShowItemModal(false);
+  };
+
+  const handleFormImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const err = validateImageFile(file);
+    if (err) {
+      setFormError(err);
+      return;
+    }
+    setFormError('');
+    setPendingImagePreview((prev) => {
+      if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(file);
+    });
+    setPendingImageFile(file);
+    setRemoveImageFlag(false);
+  };
+
+  const handleFormImageRemove = () => {
+    setPendingImagePreview((prev) => {
+      if (prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return '';
+    });
+    setPendingImageFile(null);
+    setRemoveImageFlag(true);
+  };
+
+  const openImageModal = (it: InventoryItem) => {
+    setImageModalError('');
+    setImageModalItem(it);
+  };
+
+  const handleModalImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !imageModalItem || !canManage) return;
+    const err = validateImageFile(file);
+    if (err) {
+      setImageModalError(err);
+      return;
+    }
+    setImageModalBusy(true);
+    setImageModalError('');
+    try {
+      const fd = new FormData();
+      fd.append('image', file);
+      const res = await apiRequest<{ item: InventoryItem }>(`/api/items/${imageModalItem.id}/image`, {
+        method: 'POST',
+        body: fd,
+      });
+      setImageModalItem(res.item);
+      await loadItems();
+    } catch (uploadErr) {
+      setImageModalError(uploadErr instanceof Error ? uploadErr.message : 'Failed to upload image');
+    } finally {
+      setImageModalBusy(false);
+    }
+  };
+
+  const handleModalImageRemove = async () => {
+    if (!imageModalItem || !canManage) return;
+    setImageModalBusy(true);
+    setImageModalError('');
+    try {
+      const res = await apiRequest<{ item: InventoryItem }>(`/api/items/${imageModalItem.id}/image`, {
+        method: 'DELETE',
+      });
+      setImageModalItem(res.item);
+      await loadItems();
+    } catch (removeErr) {
+      setImageModalError(removeErr instanceof Error ? removeErr.message : 'Failed to remove image');
+    } finally {
+      setImageModalBusy(false);
+    }
   };
 
   const handleSaveItem = async (e: React.FormEvent) => {
@@ -168,17 +284,35 @@ export const InventoryPage: React.FC = () => {
     setSavingItem(true);
     setFormError('');
     try {
+      let targetItemId: number;
       if (editingItem) {
         await apiRequest(`/api/items/${editingItem.id}`, {
           method: 'PUT',
           body: JSON.stringify(form),
         });
+        targetItemId = editingItem.id;
       } else {
-        await apiRequest('/api/items', {
+        const created = await apiRequest<{ item: InventoryItem }>('/api/items', {
           method: 'POST',
           body: JSON.stringify(form),
         });
+        targetItemId = created.item.id;
       }
+
+      if (pendingImageFile) {
+        const fd = new FormData();
+        fd.append('image', pendingImageFile);
+        await apiRequest(`/api/items/${targetItemId}/image`, {
+          method: 'POST',
+          body: fd,
+        });
+      } else if (editingItem && removeImageFlag && editingItem.product_image) {
+        await apiRequest(`/api/items/${targetItemId}/image`, {
+          method: 'DELETE',
+        });
+      }
+
+      clearPendingImage();
       setShowItemModal(false);
       await Promise.all([loadItems(), loadMeta()]);
     } catch (err) {
@@ -396,6 +530,7 @@ export const InventoryPage: React.FC = () => {
               <thead>
                 <tr>
                   <th>Line Item &amp; SKU</th>
+                  <th>Device Image</th>
                   <th>Site &amp; Bin</th>
                   <th>Vendor / Category</th>
                   <th>Stock vs. Par</th>
@@ -405,7 +540,9 @@ export const InventoryPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {items.map((it) => (
+                {items.map((it) => {
+                  const thumbSrc = resolveImageUrl(it.product_image);
+                  return (
                   <tr key={it.id}>
                     <td>
                       <div className="item-cell-title">{it.title}</div>
@@ -414,6 +551,38 @@ export const InventoryPage: React.FC = () => {
                         {it.manufacturer ? ` · ${it.manufacturer}` : ''}
                         {it.unit_cost > 0 ? ` · ${formatCurrency(it.unit_cost)}/${it.unit_of_issue}` : ''}
                       </div>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        onClick={() => openImageModal(it)}
+                        title={canManage ? 'View, upload, or replace device image' : 'View device image'}
+                        aria-label={`View image for ${it.title}`}
+                        style={{
+                          width: 52,
+                          height: 52,
+                          borderRadius: 8,
+                          background: '#ffffff',
+                          border: '1px solid var(--border-subtle)',
+                          padding: 2,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          overflow: 'hidden',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {thumbSrc ? (
+                          <img
+                            src={thumbSrc}
+                            alt={it.title}
+                            loading="lazy"
+                            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                          />
+                        ) : (
+                          <ImageIcon size={20} color="var(--text-muted)" />
+                        )}
+                      </button>
                     </td>
                     <td>
                       <div style={{ fontWeight: 600, fontSize: 13 }}>{it.site_code}</div>
@@ -496,7 +665,8 @@ export const InventoryPage: React.FC = () => {
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -505,11 +675,11 @@ export const InventoryPage: React.FC = () => {
 
       {/* Add / Edit Item Modal */}
       {showItemModal && (
-        <div className="modal-backdrop" onClick={() => setShowItemModal(false)}>
+        <div className="modal-backdrop" onClick={closeItemModal}>
           <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h2>{editingItem ? `Edit Line Item — ${editingItem.qr_code}` : 'Add New O&P Line Item'}</h2>
-              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setShowItemModal(false)}>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={closeItemModal}>
                 <X size={18} />
               </button>
             </div>
@@ -530,6 +700,87 @@ export const InventoryPage: React.FC = () => {
                       onChange={(e) => setForm({ ...form, title: e.target.value })}
                     />
                   </div>
+
+                  {/* Admin / Approver Device Image Picker */}
+                  {canManage && (() => {
+                    const effectivePreview =
+                      pendingImagePreview || (!removeImageFlag && editingItem ? resolveImageUrl(editingItem.product_image) : '');
+                    return (
+                      <div className="form-field full">
+                        <label className="form-label" htmlFor="item-image-file">
+                          Device Image (PNG, JPEG, WebP, GIF · max 5 MB)
+                        </label>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 14,
+                            padding: 12,
+                            border: '1px solid var(--border-subtle)',
+                            borderRadius: 10,
+                            background: 'var(--bg-subtle)',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: 72,
+                              height: 72,
+                              borderRadius: 8,
+                              background: '#ffffff',
+                              border: '1px solid var(--border-subtle)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              overflow: 'hidden',
+                              padding: 3,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {effectivePreview ? (
+                              <img
+                                src={effectivePreview}
+                                alt={form.title || 'Device preview'}
+                                style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                              />
+                            ) : (
+                              <ImageIcon size={26} color="var(--text-muted)" />
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 180 }}>
+                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                              <input
+                                id="item-image-file"
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif"
+                                onChange={handleFormImagePick}
+                                style={{ display: 'none' }}
+                              />
+                              <label htmlFor="item-image-file" className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+                                <Upload size={14} /> {effectivePreview ? 'Change Image' : 'Choose Image'}
+                              </label>
+                              {effectivePreview && (
+                                <button
+                                  type="button"
+                                  className="btn btn-danger-outline btn-sm"
+                                  onClick={handleFormImageRemove}
+                                >
+                                  <Trash2 size={14} /> Remove Image
+                                </button>
+                              )}
+                            </div>
+                            <span className="form-help">
+                              {pendingImageFile
+                                ? `Selected: ${pendingImageFile.name} (uploads on Save)`
+                                : removeImageFlag
+                                  ? 'Image will be removed when you save.'
+                                  : 'Shown on the Inventory Catalog and in read-only QR mode.'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <div className="form-field">
                     <label className="form-label" htmlFor="item-site">
@@ -746,7 +997,7 @@ export const InventoryPage: React.FC = () => {
               </div>
 
               <div className="modal-footer">
-                <button type="button" className="btn btn-secondary" onClick={() => setShowItemModal(false)}>
+                <button type="button" className="btn btn-secondary" onClick={closeItemModal}>
                   Cancel
                 </button>
                 <button type="submit" id="btn-save-item" className="btn btn-primary" disabled={savingItem}>
@@ -757,6 +1008,99 @@ export const InventoryPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Device Image Viewer / Manager Modal (Upload & Remove strictly Admin/Approver only) */}
+      {imageModalItem && (() => {
+        const modalImgSrc = resolveImageUrl(imageModalItem.product_image);
+        return (
+          <div className="modal-backdrop" onClick={() => setImageModalItem(null)}>
+            <div className="modal-panel narrow" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <h2>Device Image — {imageModalItem.qr_code}</h2>
+                <button type="button" className="btn btn-ghost btn-icon" onClick={() => setImageModalItem(null)}>
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="modal-body" style={{ textAlign: 'center' }}>
+                {imageModalError && <div className="alert-banner danger">{imageModalError}</div>}
+                <div
+                  style={{
+                    width: '100%',
+                    maxWidth: 360,
+                    height: 280,
+                    margin: '0 auto 14px',
+                    background: '#ffffff',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 12,
+                    padding: 10,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    overflow: 'hidden',
+                  }}
+                >
+                  {modalImgSrc ? (
+                    <img
+                      src={modalImgSrc}
+                      alt={imageModalItem.title}
+                      style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                    />
+                  ) : (
+                    <div style={{ color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                      <ImageIcon size={40} />
+                      <span style={{ fontSize: 13 }}>No device image uploaded yet</span>
+                    </div>
+                  )}
+                </div>
+                <div style={{ fontWeight: 700, fontSize: 15.5 }}>{imageModalItem.title}</div>
+                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 3 }}>
+                  SKU <span className="mono">{imageModalItem.product_number}</span> &middot; {imageModalItem.site_name}
+                </div>
+                {!canManage && (
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 10 }}>
+                    Read-only — Administrators and Approvers can update device images.
+                  </div>
+                )}
+              </div>
+              <div className="modal-footer" style={{ justifyContent: canManage ? 'space-between' : 'flex-end', flexWrap: 'wrap', gap: 8 }}>
+                {canManage && (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <input
+                      id="modal-image-upload-input"
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      onChange={handleModalImageUpload}
+                      disabled={imageModalBusy}
+                      style={{ display: 'none' }}
+                    />
+                    <label
+                      htmlFor="modal-image-upload-input"
+                      className="btn btn-primary btn-sm"
+                      style={{ cursor: imageModalBusy ? 'not-allowed' : 'pointer' }}
+                    >
+                      <Upload size={14} /> {imageModalBusy ? 'Uploading…' : modalImgSrc ? 'Upload / Replace Image' : 'Upload Image'}
+                    </label>
+                    {modalImgSrc && (
+                      <button
+                        type="button"
+                        id="btn-modal-remove-image"
+                        className="btn btn-danger-outline btn-sm"
+                        onClick={handleModalImageRemove}
+                        disabled={imageModalBusy}
+                      >
+                        <Trash2 size={14} /> Remove Image
+                      </button>
+                    )}
+                  </div>
+                )}
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setImageModalItem(null)}>
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* QR Code Preview & Download Modal */}
       {qrModalItem && (() => {

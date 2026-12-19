@@ -22,6 +22,80 @@ export function buildQrScanUrl(baseUrl: string, qrCode: string): string {
   return `${cleanBase}/scan/${encoded}`;
 }
 
+export const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+export function resolveImageUrl(src: string | null | undefined): string {
+  const trimmed = String(src || '').trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('http:') ||
+    trimmed.startsWith('https:') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('/')
+  ) {
+    return trimmed;
+  }
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+  return `${base}/${trimmed.replace(/^\/+/, '')}`;
+}
+
+export function validateImageFile(file: File): string | null {
+  if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+    return 'Please select a PNG, JPEG, WebP, or GIF image file.';
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    return 'Image file must be 5 MB or smaller.';
+  }
+  return null;
+}
+
+export function compressImageFileToDataUrl(
+  file: File,
+  maxDim = 640,
+  quality = 0.82
+): Promise<string> {
+  const err = validateImageFile(file);
+  if (err) return Promise.reject(new ApiError(err, 400));
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new ApiError('Failed to read image file.', 400));
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const img = new Image();
+      img.onerror = () => {
+        if (rawDataUrl) resolve(rawDataUrl);
+        else reject(new ApiError('Invalid image file.', 400));
+      };
+      img.onload = () => {
+        try {
+          const ratio = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const w = Math.max(1, Math.round(img.width * ratio));
+          const h = Math.max(1, Math.round(img.height * ratio));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(rawDataUrl);
+            return;
+          }
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch {
+          resolve(rawDataUrl);
+        }
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (IS_STATIC_DEMO) {
     try {

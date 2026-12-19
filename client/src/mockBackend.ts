@@ -1,3 +1,4 @@
+import { compressImageFileToDataUrl } from './api';
 import type {
   AppSettings,
   AuthUser,
@@ -14,6 +15,23 @@ import type {
 
 const STORAGE_KEY = 'shc_op_inventory_static_v1';
 const SESSION_KEY = 'shc_op_inventory_session_v1';
+
+const SEEDED_DEVICE_IMAGES: Record<string, string> = {
+  'OP-PAL-0001': 'device-images/freeflow-afo-rt.jpg',
+  'OP-PAL-0002': 'device-images/freeflow-afo-lt.jpg',
+  'OP-PAL-0003': 'device-images/alpha-gel-liner.jpg',
+  'OP-PAL-0004': 'device-images/dacron-strapping.jpg',
+  'OP-RWC-0001': 'device-images/tamarack-joint-kit.jpg',
+  'OP-RWC-0002': 'device-images/copolymer-sheet.jpg',
+  'OP-RWC-0003': 'device-images/pediatric-smo.jpg',
+  'OP-RWC-0004': 'device-images/boston-tlso.jpg',
+  'OP-EMV-0001': 'device-images/titanium-pyramid-adapter.jpg',
+  'OP-EMV-0002': 'device-images/plaster-bandage-roll.jpg',
+  'OP-LGT-0001': 'device-images/carbon-fiber-braid.jpg',
+  'OP-LGT-0002': 'device-images/post-op-knee-brace.jpg',
+  'OP-PLV-0001': 'device-images/kafo-drop-lock-joint.jpg',
+  'OP-PLV-0003': 'device-images/wrist-cockup-splint.jpg',
+};
 
 interface MockUserRecord extends UserAccount {
   password: string;
@@ -83,6 +101,7 @@ interface MockState {
   transactions: StockTransaction[];
   alerts: EmailAlertRecord[];
   settings: AppSettings & { smtp_pass?: string };
+  seededImagesMigrated?: boolean;
   nextSiteId: number;
   nextUserId: number;
   nextItemId: number;
@@ -922,13 +941,26 @@ function createInitialState(): MockState {
 }
 
 function loadState(): MockState {
+  let st: MockState | null = null;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as MockState;
+    if (raw) st = JSON.parse(raw) as MockState;
   } catch {
     // ignore storage errors
   }
-  return createInitialState();
+  if (!st) {
+    st = createInitialState();
+  }
+  if (!st.seededImagesMigrated) {
+    for (const it of st.items) {
+      if (!it.product_image && SEEDED_DEVICE_IMAGES[it.qr_code]) {
+        it.product_image = SEEDED_DEVICE_IMAGES[it.qr_code];
+      }
+    }
+    st.seededImagesMigrated = true;
+    saveState(st);
+  }
+  return st;
 }
 
 function saveState(st: MockState): void {
@@ -1340,7 +1372,7 @@ export async function handleMockApi<T>(path: string, options: RequestInit = {}):
       alert_email_sent: 0,
       reorder_date: null,
       last_restock_date: todayIso(),
-      product_image: '',
+      product_image: String(body.product_image || '').trim(),
       notes: String(body.notes || '').trim(),
       is_active: 1,
       created_at: ts,
@@ -1482,6 +1514,34 @@ export async function handleMockApi<T>(path: string, options: RequestInit = {}):
     return performQuantityUpdate(st, id, Number(body.new_quantity), actionType, actor, String(body.notes || '')) as T;
   }
 
+  const itemImageMatch = pathname.match(/^\/api\/items\/(\d+)\/image$/);
+  if (itemImageMatch && (method === 'POST' || method === 'DELETE')) {
+    const id = Number(itemImageMatch[1]);
+    if (!user) throw httpError('Authentication required.', 401);
+    if (user.role !== 'admin' && user.role !== 'approver') {
+      throw httpError('Admin or Approver role required to modify device images.', 403);
+    }
+    const raw = st.items.find((i) => i.id === id && i.is_active === 1);
+    if (!raw) throw httpError('Inventory item not found.', 404);
+
+    if (method === 'DELETE') {
+      raw.product_image = '';
+      raw.updated_at = nowSql();
+      saveState(st);
+      return { product_image: '', item: enrichItem(st, raw) } as T;
+    }
+
+    const file = options.body instanceof FormData ? options.body.get('image') : null;
+    if (!(file instanceof File)) {
+      throw httpError('No image file provided.', 400);
+    }
+    const dataUrl = await compressImageFileToDataUrl(file, 640, 0.82);
+    raw.product_image = dataUrl;
+    raw.updated_at = nowSql();
+    saveState(st);
+    return { product_image: dataUrl, item: enrichItem(st, raw) } as T;
+  }
+
   const itemIdMatch = pathname.match(/^\/api\/items\/(\d+)$/);
   if (itemIdMatch) {
     const id = Number(itemIdMatch[1]);
@@ -1521,6 +1581,7 @@ export async function handleMockApi<T>(path: string, options: RequestInit = {}):
       if (body.qr_code !== undefined) raw.qr_code = String(body.qr_code).trim();
       if (body.barcode_value !== undefined) raw.barcode_value = String(body.barcode_value).trim();
       if (body.alert_email !== undefined) raw.alert_email = String(body.alert_email).trim();
+      if (body.product_image !== undefined) raw.product_image = String(body.product_image).trim();
       if (body.notes !== undefined) raw.notes = String(body.notes).trim();
       if (raw.on_hand_quantity > raw.reorder_limit) raw.alert_email_sent = 0;
       raw.updated_at = nowSql();

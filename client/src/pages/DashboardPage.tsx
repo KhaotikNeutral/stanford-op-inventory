@@ -13,7 +13,7 @@ import {
   Mail,
   Activity,
 } from 'lucide-react';
-import { apiRequest, formatCurrency, formatTimestamp } from '../api';
+import { apiRequest, formatCurrency, formatTimestamp, resolveImageUrl } from '../api';
 import type { DashboardData } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { StockMeter, StockStatusBadge } from '../components/StockBadges';
@@ -246,9 +246,38 @@ export const DashboardPage: React.FC = () => {
                   {data.attentionItems.map((it) => (
                     <tr key={it.id}>
                       <td>
-                        <div className="item-cell-title">{it.title}</div>
-                        <div className="item-cell-sub">
-                          <span className="mono">{it.product_number}</span> &middot; {it.site_code} &middot; {it.bin_location}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <div
+                            style={{
+                              width: 36,
+                              height: 36,
+                              borderRadius: 7,
+                              background: '#ffffff',
+                              border: '1px solid var(--border-subtle)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              overflow: 'hidden',
+                              flexShrink: 0,
+                              padding: 2,
+                            }}
+                          >
+                            {it.product_image ? (
+                              <img
+                                src={resolveImageUrl(it.product_image)}
+                                alt={it.title}
+                                style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                              />
+                            ) : (
+                              <Package size={15} color="var(--text-muted)" />
+                            )}
+                          </div>
+                          <div style={{ minWidth: 0 }}>
+                            <div className="item-cell-title">{it.title}</div>
+                            <div className="item-cell-sub">
+                              <span className="mono">{it.product_number}</span> &middot; {it.site_code} &middot; {it.bin_location}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td style={{ minWidth: 140 }}>

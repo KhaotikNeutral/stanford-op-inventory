@@ -140,8 +140,8 @@ export function seedDatabaseIfEmpty(): void {
       site_id, title, product_number, manufacturer, vendor, unit_of_issue,
       type_of_brace, bin_location, on_hand_quantity, maximum_quantity, reorder_limit,
       unit_cost, qr_code, barcode_value, alert_email, alert_email_sent,
-      reorder_date, last_restock_date, notes
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      reorder_date, last_restock_date, product_image, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const items = [
@@ -471,6 +471,23 @@ export function seedDatabaseIfEmpty(): void {
     },
   ];
 
+  const seededImageByQr: Record<string, string> = {
+    'OP-PAL-0001': 'device-images/freeflow-afo-rt.jpg',
+    'OP-PAL-0002': 'device-images/freeflow-afo-lt.jpg',
+    'OP-PAL-0003': 'device-images/alpha-gel-liner.jpg',
+    'OP-PAL-0004': 'device-images/dacron-strapping.jpg',
+    'OP-RWC-0001': 'device-images/tamarack-joint-kit.jpg',
+    'OP-RWC-0002': 'device-images/copolymer-sheet.jpg',
+    'OP-RWC-0003': 'device-images/pediatric-smo.jpg',
+    'OP-RWC-0004': 'device-images/boston-tlso.jpg',
+    'OP-EMV-0001': 'device-images/titanium-pyramid-adapter.jpg',
+    'OP-EMV-0002': 'device-images/plaster-bandage-roll.jpg',
+    'OP-LGT-0001': 'device-images/carbon-fiber-braid.jpg',
+    'OP-LGT-0002': 'device-images/post-op-knee-brace.jpg',
+    'OP-PLV-0001': 'device-images/kafo-drop-lock-joint.jpg',
+    'OP-PLV-0003': 'device-images/wrist-cockup-splint.jpg',
+  };
+
   const insertedIds: Record<string, number> = {};
   for (const it of items) {
     const res = insertItem.run(
@@ -492,6 +509,7 @@ export function seedDatabaseIfEmpty(): void {
       it.sent,
       it.reorder_date,
       it.restock_date,
+      seededImageByQr[it.qr] || '',
       it.notes
     );
     insertedIds[it.qr] = Number(res.lastInsertRowid);

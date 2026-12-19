@@ -15,8 +15,11 @@ import {
   MapPin,
   ChevronRight,
   ClipboardList,
+  Image as ImageIcon,
+  ZoomIn,
+  X,
 } from 'lucide-react';
-import { apiRequest } from '../api';
+import { apiRequest, resolveImageUrl } from '../api';
 import type { InventoryItem, QuantityUpdateResponse, Site } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { StockMeter, StockStatusBadge } from '../components/StockBadges';
@@ -53,6 +56,7 @@ export const ScanPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [updateResult, setUpdateResult] = useState<QuantityUpdateResponse | null>(null);
+  const [zoomOpen, setZoomOpen] = useState(false);
 
   // Load full active inventory and SHC hub list on /scan
   useEffect(() => {
@@ -72,6 +76,7 @@ export const ScanPage: React.FC = () => {
 
   // Load single line item when :code route param changes
   useEffect(() => {
+    setZoomOpen(false);
     if (!code) {
       setItem(null);
       setUpdateResult(null);
@@ -320,7 +325,7 @@ export const ScanPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Full Inventory Search Results */}
+        {/* Full Inventory Search Results (with read-only device thumbnails) */}
         <div className="card">
           <div className="card-header">
             <h2 className="card-title">
@@ -353,53 +358,82 @@ export const ScanPage: React.FC = () => {
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {filteredItems.map((it) => (
-                  <Link
-                    key={it.id}
-                    to={`/scan/${encodeURIComponent(it.qr_code)}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 12,
-                      padding: '12px 14px',
-                      borderRadius: 10,
-                      border: '1px solid var(--border-subtle)',
-                      background: 'var(--bg-surface)',
-                      color: 'inherit',
-                    }}
-                  >
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div className="item-cell-title" style={{ marginBottom: 2 }}>
-                        {it.title}
-                      </div>
+                {filteredItems.map((it) => {
+                  const imgSrc = resolveImageUrl(it.product_image);
+                  return (
+                    <Link
+                      key={it.id}
+                      to={`/scan/${encodeURIComponent(it.qr_code)}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        padding: '10px 14px',
+                        borderRadius: 10,
+                        border: '1px solid var(--border-subtle)',
+                        background: 'var(--bg-surface)',
+                        color: 'inherit',
+                      }}
+                    >
                       <div
-                        className="item-cell-sub"
-                        style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}
+                        style={{
+                          width: 44,
+                          height: 44,
+                          borderRadius: 8,
+                          background: '#ffffff',
+                          border: '1px solid var(--border-subtle)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          overflow: 'hidden',
+                          flexShrink: 0,
+                          padding: 2,
+                        }}
                       >
-                        <span className="mono" style={{ fontWeight: 600, color: 'var(--brand-primary)' }}>
-                          {it.qr_code}
-                        </span>
-                        <span>&middot;</span>
-                        <span style={{ fontWeight: 600 }}>{it.site_code}</span>
-                        <span>&middot;</span>
-                        <span>{it.bin_location}</span>
+                        {imgSrc ? (
+                          <img
+                            src={imgSrc}
+                            alt={it.title}
+                            loading="lazy"
+                            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                          />
+                        ) : (
+                          <ImageIcon size={18} color="var(--text-muted)" />
+                        )}
                       </div>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-                      <div style={{ textAlign: 'right' }}>
-                        <div className="mono" style={{ fontWeight: 700, fontSize: 15 }}>
-                          {it.on_hand_quantity} {it.unit_of_issue}
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="item-cell-title" style={{ marginBottom: 2 }}>
+                          {it.title}
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 3 }}>
-                          Par {it.reorder_limit}
+                        <div
+                          className="item-cell-sub"
+                          style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}
+                        >
+                          <span className="mono" style={{ fontWeight: 600, color: 'var(--brand-primary)' }}>
+                            {it.qr_code}
+                          </span>
+                          <span>&middot;</span>
+                          <span style={{ fontWeight: 600 }}>{it.site_code}</span>
+                          <span>&middot;</span>
+                          <span>{it.bin_location}</span>
                         </div>
-                        <StockStatusBadge status={it.quantity_status} />
                       </div>
-                      <ChevronRight size={18} color="var(--text-muted)" />
-                    </div>
-                  </Link>
-                ))}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                        <div style={{ textAlign: 'right' }}>
+                          <div className="mono" style={{ fontWeight: 700, fontSize: 15 }}>
+                            {it.on_hand_quantity} {it.unit_of_issue}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 3 }}>
+                            Par {it.reorder_limit}
+                          </div>
+                          <StockStatusBadge status={it.quantity_status} />
+                        </div>
+                        <ChevronRight size={18} color="var(--text-muted)" />
+                      </div>
+                    </Link>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -438,6 +472,7 @@ export const ScanPage: React.FC = () => {
 
   const willTriggerPar = quantity <= item.reorder_limit;
   const delta = quantity - item.on_hand_quantity;
+  const deviceImgSrc = resolveImageUrl(item.product_image);
 
   return (
     <div className="scan-container">
@@ -507,6 +542,76 @@ export const ScanPage: React.FC = () => {
                 <MapPin size={13} /> {item.bin_location}
               </span>
             </div>
+          </div>
+
+          {/* Read-only Device Image (zero upload or edit controls in QR mode) */}
+          <div style={{ marginTop: 14 }}>
+            {deviceImgSrc ? (
+              <button
+                type="button"
+                id="btn-scan-zoom-image"
+                onClick={() => setZoomOpen(true)}
+                aria-label={`View larger photo of ${item.title}`}
+                style={{
+                  position: 'relative',
+                  width: '100%',
+                  height: 170,
+                  background: '#ffffff',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: 12,
+                  padding: 8,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'zoom-in',
+                  overflow: 'hidden',
+                }}
+              >
+                <img
+                  src={deviceImgSrc}
+                  alt={item.title}
+                  style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    right: 8,
+                    bottom: 8,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: '#475569',
+                    background: 'rgba(248, 250, 252, 0.92)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 999,
+                    padding: '3px 8px',
+                  }}
+                >
+                  <ZoomIn size={12} /> Tap to enlarge
+                </span>
+              </button>
+            ) : (
+              <div
+                style={{
+                  width: '100%',
+                  height: 82,
+                  background: 'var(--bg-subtle)',
+                  border: '1px dashed var(--border-strong)',
+                  borderRadius: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  color: 'var(--text-muted)',
+                  fontSize: 12.5,
+                }}
+              >
+                <ImageIcon size={18} />
+                <span>No device image available</span>
+              </div>
+            )}
           </div>
 
           <div style={{ marginTop: 16 }}>
@@ -611,6 +716,48 @@ export const ScanPage: React.FC = () => {
       <Link to="/scan" className="btn btn-secondary" style={{ width: '100%' }}>
         <ArrowLeft size={16} /> Scan or Search Another Item
       </Link>
+
+      {/* Read-only Device Image Zoom Lightbox */}
+      {zoomOpen && deviceImgSrc && (
+        <div className="modal-backdrop" onClick={() => setZoomOpen(false)}>
+          <div className="modal-panel narrow" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>{item.title}</h2>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setZoomOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ textAlign: 'center' }}>
+              <div
+                style={{
+                  background: '#ffffff',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: 12,
+                  padding: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  maxHeight: '65vh',
+                }}
+              >
+                <img
+                  src={deviceImgSrc}
+                  alt={item.title}
+                  style={{ maxWidth: '100%', maxHeight: '55vh', objectFit: 'contain' }}
+                />
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 10 }}>
+                <span className="mono">{item.qr_code}</span> &middot; SKU {item.product_number}
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setZoomOpen(false)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

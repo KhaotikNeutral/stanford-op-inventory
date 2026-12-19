@@ -2,6 +2,7 @@ import { Router } from 'express';
 import QRCode from 'qrcode';
 import multer from 'multer';
 import path from 'node:path';
+import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { getDb, getSetting } from '../db/database.js';
@@ -22,6 +23,8 @@ import {
 
 export const itemsRouter = Router();
 
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, config.uploadsDir),
   filename: (_req, file, cb) => {
@@ -34,7 +37,24 @@ const storage = multer.diskStorage({
 const upload = multer({
   storage,
   limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (!ALLOWED_IMAGE_MIMES.has(file.mimetype)) {
+      cb(new Error('Only PNG, JPEG, WebP, or GIF image files are allowed.'));
+      return;
+    }
+    cb(null, true);
+  },
 });
+
+function removeOldUploadIfLocal(imagePath: string): void {
+  if (!imagePath || !imagePath.startsWith('/uploads/')) return;
+  const fullPath = path.join(config.uploadsDir, path.basename(imagePath));
+  try {
+    if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+  } catch {
+    // ignore cleanup failures
+  }
+}
 
 const itemBodySchema = z.object({
   site_id: z.coerce.number().int().positive(),
@@ -372,26 +392,50 @@ itemsRouter.put('/:id', requireRole('admin', 'approver'), (req, res) => {
   res.json({ item: updated, scanUrl: getScanUrlForQr(updated.qr_code) });
 });
 
-// Upload product image
-itemsRouter.post('/:id/image', requireRole('admin', 'approver'), upload.single('image'), (req, res) => {
+// Upload / replace product image (Admin & Approver only)
+itemsRouter.post('/:id/image', requireRole('admin', 'approver'), (req, res) => {
   const id = Number(req.params.id);
   const existing = getItemById(id);
   if (!existing) {
     res.status(404).json({ error: 'Inventory item not found.' });
     return;
   }
-  if (!req.file) {
-    res.status(400).json({ error: 'No image file provided.' });
+
+  upload.single('image')(req, res, (err: unknown) => {
+    if (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid image upload.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: 'No image file provided.' });
+      return;
+    }
+
+    const imageUrl = `/uploads/${req.file.filename}`;
+    const db = getDb();
+    db.prepare(`UPDATE inventory_items SET product_image = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      imageUrl,
+      id
+    );
+    removeOldUploadIfLocal(existing.product_image);
+    res.json({ product_image: imageUrl, item: getItemById(id) });
+  });
+});
+
+// Remove product image (Admin & Approver only)
+itemsRouter.delete('/:id/image', requireRole('admin', 'approver'), (req, res) => {
+  const id = Number(req.params.id);
+  const existing = getItemById(id);
+  if (!existing) {
+    res.status(404).json({ error: 'Inventory item not found.' });
     return;
   }
 
-  const imageUrl = `/uploads/${req.file.filename}`;
   const db = getDb();
-  db.prepare(`UPDATE inventory_items SET product_image = ?, updated_at = datetime('now') WHERE id = ?`).run(
-    imageUrl,
-    id
-  );
-  res.json({ product_image: imageUrl, item: getItemById(id) });
+  db.prepare(`UPDATE inventory_items SET product_image = '', updated_at = datetime('now') WHERE id = ?`).run(id);
+  removeOldUploadIfLocal(existing.product_image);
+  res.json({ product_image: '', item: getItemById(id) });
 });
 
 // Archive line item
