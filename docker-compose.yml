@@ -1,0 +1,29 @@
+services:
+  op-inventory:
+    build: .
+    container_name: op-inventory-server
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      # Set this to your server's LAN IP or HTTPS domain so printed QR codes open on employee phones
+      PUBLIC_BASE_URL: http://localhost:4000
+      DB_PATH: /app/server/data/op-inventory.db
+      JWT_SECRET: change-me-to-a-long-random-secret
+      DEFAULT_ALERT_EMAIL: op-purchasing@stanfordhealthcare.org
+      # Optional SMTP settings (can also be configured in the web Admin Settings UI)
+      SMTP_HOST: ""
+      SMTP_PORT: 587
+      SMTP_SECURE: "false"
+      SMTP_USER: ""
+      SMTP_PASS: ""
+      SMTP_FROM: "Stanford Health Care O&P Alerts <op-inventory@stanfordhealthcare.org>"
+    volumes:
+      - op_inventory_data:/app/server/data
+      - op_inventory_uploads:/app/server/uploads
+
+volumes:
+  op_inventory_data:
+  op_inventory_uploads:
