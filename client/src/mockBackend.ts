@@ -1870,6 +1870,38 @@ export async function handleMockApi<T>(path: string, options: RequestInit = {}):
     const { password: _p, pin: _pn, ...safeUser } = newUser;
     return { user: safeUser } as T;
   }
+  const userDeleteMatch = pathname.match(/^\/api\/users\/(\d+)$/);
+  if (userDeleteMatch && method === 'DELETE') {
+    if (!user) throw httpError('Authentication required.', 401);
+    if (user.role !== 'admin') throw httpError('Admin role required.', 403);
+    const id = Number(userDeleteMatch[1]);
+    const idx = st.users.findIndex((u) => u.id === id);
+    if (idx === -1) throw httpError('User not found.', 404);
+    const target = st.users[idx];
+    if (user.id === id) {
+      throw httpError('You cannot remove your own administrator account.', 400);
+    }
+    if (target.role === 'admin' && target.is_active === 1) {
+      const otherAdmins = st.users.filter((u) => u.role === 'admin' && u.is_active === 1 && u.id !== id);
+      if (otherAdmins.length === 0) {
+        throw httpError('Cannot remove the last active administrator account.', 400);
+      }
+    }
+    const confirmName = String(body.confirm_name || '').trim();
+    if (!confirmName || confirmName !== target.name.trim()) {
+      throw httpError("Confirmation name does not match the employee's full name.", 400);
+    }
+    st.users.splice(idx, 1);
+    for (const o of st.orders) {
+      if (o.requested_by_user_id === id) o.requested_by_user_id = null;
+      if (o.reviewed_by_user_id === id) o.reviewed_by_user_id = null;
+    }
+    saveState(st);
+    return {
+      ok: true,
+      removedUser: { id: target.id, name: target.name, email: target.email },
+    } as T;
+  }
 
   // ---------- ALERTS & TRANSACTIONS ----------
   if (pathname === '/api/alerts' && method === 'GET') {

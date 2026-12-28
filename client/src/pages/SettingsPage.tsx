@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Mail, Building2, Users, Send, Plus, CheckCircle2, KeyRound } from 'lucide-react';
+import {
+  Mail,
+  Building2,
+  Users,
+  Send,
+  Plus,
+  CheckCircle2,
+  KeyRound,
+  Trash2,
+  AlertTriangle,
+  X,
+} from 'lucide-react';
 import { apiRequest } from '../api';
 import type { AppSettings, Site, UserAccount, UserRole } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -33,6 +44,12 @@ export const SettingsPage: React.FC = () => {
     site_id: '',
     pin: '',
   });
+
+  // Remove User Confirmation Modal
+  const [removingUser, setRemovingUser] = useState<UserAccount | null>(null);
+  const [confirmRemoveName, setConfirmRemoveName] = useState('');
+  const [removingBusy, setRemovingBusy] = useState(false);
+  const [removeError, setRemoveError] = useState('');
 
   const loadAll = async () => {
     const [sRes, siteRes] = await Promise.all([
@@ -133,6 +150,47 @@ export const SettingsPage: React.FC = () => {
       await loadAll();
     } catch (err) {
       setBanner({ type: 'danger', text: err instanceof Error ? err.message : 'Failed to create user' });
+    }
+  };
+
+  const openRemoveUserModal = (target: UserAccount) => {
+    setRemovingUser(target);
+    setConfirmRemoveName('');
+    setRemoveError('');
+  };
+
+  const closeRemoveUserModal = () => {
+    if (removingBusy) return;
+    setRemovingUser(null);
+    setConfirmRemoveName('');
+    setRemoveError('');
+  };
+
+  const handleConfirmRemoveUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!removingUser) return;
+    if (confirmRemoveName.trim() !== removingUser.name.trim()) {
+      setRemoveError("Please enter the employee's exact full name to confirm.");
+      return;
+    }
+    setRemovingBusy(true);
+    setRemoveError('');
+    setBanner(null);
+    try {
+      await apiRequest(`/api/users/${removingUser.id}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ confirm_name: confirmRemoveName.trim() }),
+      });
+      const removedName = removingUser.name;
+      const removedEmail = removingUser.email;
+      setRemovingUser(null);
+      setConfirmRemoveName('');
+      setBanner({ type: 'ok', text: `Removed user account for ${removedName} (${removedEmail}).` });
+      await loadAll();
+    } catch (err) {
+      setRemoveError(err instanceof Error ? err.message : 'Failed to remove user');
+    } finally {
+      setRemovingBusy(false);
     }
   };
 
@@ -413,40 +471,59 @@ export const SettingsPage: React.FC = () => {
                     <th>Role</th>
                     <th>Primary Site</th>
                     <th>Mobile PIN</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map((u) => (
-                    <tr key={u.id}>
-                      <td>
-                        <div className="item-cell-title">{u.name}</div>
-                        <div className="item-cell-sub">{u.email}</div>
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            u.role === 'admin'
-                              ? 'badge-info'
-                              : u.role === 'approver'
-                                ? 'badge-ok'
-                                : 'badge-neutral'
-                          }`}
-                        >
-                          {u.role}
-                        </span>
-                      </td>
-                      <td>{u.site_name || 'All Sites'}</td>
-                      <td>
-                        {u.has_pin ? (
-                          <span className="badge badge-ok">
-                            <KeyRound size={11} /> Enabled
+                  {users.map((u) => {
+                    const isSelf = u.id === user?.id;
+                    return (
+                      <tr key={u.id}>
+                        <td>
+                          <div className="item-cell-title">{u.name}</div>
+                          <div className="item-cell-sub">{u.email}</div>
+                        </td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              u.role === 'admin'
+                                ? 'badge-info'
+                                : u.role === 'approver'
+                                  ? 'badge-ok'
+                                  : 'badge-neutral'
+                            }`}
+                          >
+                            {u.role}
                           </span>
-                        ) : (
-                          <span className="badge badge-neutral">None</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td>{u.site_name || 'All Sites'}</td>
+                        <td>
+                          {u.has_pin ? (
+                            <span className="badge badge-ok">
+                              <KeyRound size={11} /> Enabled
+                            </span>
+                          ) : (
+                            <span className="badge badge-neutral">None</span>
+                          )}
+                        </td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {isSelf ? (
+                            <span className="badge badge-neutral">Current Account</span>
+                          ) : (
+                            <button
+                              type="button"
+                              id={`btn-remove-user-${u.id}`}
+                              className="btn btn-danger-outline btn-sm"
+                              onClick={() => openRemoveUserModal(u)}
+                              title={`Remove ${u.name}`}
+                            >
+                              <Trash2 size={14} /> Remove
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -537,6 +614,105 @@ export const SettingsPage: React.FC = () => {
           </section>
         </div>
       )}
+
+      {/* Remove User Full-Name Confirmation Modal (Admin only) */}
+      {removingUser && isAdmin && (() => {
+        const nameMatches = confirmRemoveName.trim() === removingUser.name.trim();
+        return (
+          <div className="modal-backdrop" onClick={closeRemoveUserModal}>
+            <div className="modal-panel narrow" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <h2>Remove User Account</h2>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  onClick={closeRemoveUserModal}
+                  disabled={removingBusy}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <form onSubmit={handleConfirmRemoveUser}>
+                <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                  <div className="alert-banner danger" style={{ marginBottom: 0 }}>
+                    <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+                    <div>
+                      <strong>This action permanently removes the user account.</strong>
+                      <div style={{ fontSize: 12.5, marginTop: 2 }}>
+                        Their portal login and mobile PIN will be revoked immediately. Historical stock updates and
+                        order approval audit trails will be preserved.
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      padding: 12,
+                      borderRadius: 10,
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--bg-subtle)',
+                      fontSize: 13,
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: 14 }}>{removingUser.name}</div>
+                    <div style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
+                      {removingUser.email} &middot;{' '}
+                      <span style={{ textTransform: 'capitalize', fontWeight: 600 }}>{removingUser.role}</span>
+                      {removingUser.site_name ? ` · ${removingUser.site_name}` : ''}
+                    </div>
+                  </div>
+
+                  {removeError && (
+                    <div className="alert-banner danger" style={{ marginBottom: 0 }}>
+                      {removeError}
+                    </div>
+                  )}
+
+                  <div className="form-field">
+                    <label className="form-label" htmlFor="confirm-remove-user-name">
+                      Type <strong className="mono">{removingUser.name}</strong> to confirm removal
+                    </label>
+                    <input
+                      id="confirm-remove-user-name"
+                      type="text"
+                      className="input"
+                      autoComplete="off"
+                      autoFocus
+                      placeholder={removingUser.name}
+                      value={confirmRemoveName}
+                      onChange={(e) => {
+                        setConfirmRemoveName(e.target.value);
+                        if (removeError) setRemoveError('');
+                      }}
+                    />
+                    <span className="form-help">
+                      Enter the employee&apos;s exact full name as shown above to enable removal.
+                    </span>
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={closeRemoveUserModal}
+                    disabled={removingBusy}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    id="btn-confirm-remove-user"
+                    className="btn btn-danger"
+                    disabled={!nameMatches || removingBusy}
+                  >
+                    <Trash2 size={14} /> {removingBusy ? 'Removing…' : 'Remove User'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

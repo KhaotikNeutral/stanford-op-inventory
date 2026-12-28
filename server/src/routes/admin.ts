@@ -326,6 +326,61 @@ adminRouter.put('/users/:id', requireRole('admin'), (req, res) => {
   res.json({ user: updated });
 });
 
+adminRouter.delete('/users/:id', requireRole('admin'), (req, res) => {
+  const id = Number(req.params.id);
+  if (Number.isNaN(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+
+  const schema = z.object({
+    confirm_name: z.string().min(1, 'Employee full name confirmation is required.'),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please type the employee\'s full name to confirm removal.' });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT id, name, email, role, is_active FROM users WHERE id = ?')
+    .get(id) as
+    | { id: number; name: string; email: string; role: string; is_active: number }
+    | undefined;
+
+  if (!existing) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+
+  if (req.user && req.user.id === id) {
+    res.status(400).json({ error: 'You cannot remove your own administrator account.' });
+    return;
+  }
+
+  if (existing.role === 'admin' && existing.is_active === 1) {
+    const otherAdmins = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1 AND id != ?`)
+      .get(id) as { cnt: number };
+    if (otherAdmins.cnt === 0) {
+      res.status(400).json({ error: 'Cannot remove the last active administrator account.' });
+      return;
+    }
+  }
+
+  if (parsed.data.confirm_name.trim() !== existing.name.trim()) {
+    res.status(400).json({ error: 'Confirmation name does not match the employee\'s full name.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  res.json({
+    ok: true,
+    removedUser: { id: existing.id, name: existing.name, email: existing.email },
+  });
+});
+
 // Alert Logs & SMTP Test
 adminRouter.get('/alerts', requireAuth, (req, res) => {
   const db = getDb();
