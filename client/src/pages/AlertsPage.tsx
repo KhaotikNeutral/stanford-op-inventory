@@ -1,33 +1,71 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { Mail, Activity, Eye, X, ExternalLink } from 'lucide-react';
+import { Mail, Activity, Eye, X, ExternalLink, Clock, Send, Trash2 } from 'lucide-react';
 import { apiRequest, formatTimestamp } from '../api';
-import type { EmailAlertRecord, StockTransaction } from '../types';
+import type { EmailAlertRecord, PendingParAlertRecord, StockTransaction } from '../types';
 import { useAuth } from '../context/AuthContext';
 
 export const AlertsPage: React.FC = () => {
-  const { selectedSiteId } = useAuth();
+  const { user, selectedSiteId, refreshPendingCount } = useAuth();
+  const canManage = user?.role === 'admin' || user?.role === 'approver';
+
   const [tab, setTab] = useState<'alerts' | 'transactions'>('alerts');
   const [alerts, setAlerts] = useState<EmailAlertRecord[]>([]);
+  const [pendingAlerts, setPendingAlerts] = useState<PendingParAlertRecord[]>([]);
   const [transactions, setTransactions] = useState<StockTransaction[]>([]);
   const [previewAlert, setPreviewAlert] = useState<EmailAlertRecord | null>(null);
   const [loading, setLoading] = useState(true);
+  const [busyItemId, setBusyItemId] = useState<number | null>(null);
+  const [actionMsg, setActionMsg] = useState<string>('');
+
+  const loadLogs = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = selectedSiteId ? `?siteId=${selectedSiteId}` : '';
+      const [aRes, tRes] = await Promise.all([
+        apiRequest<{ alerts: EmailAlertRecord[]; pendingAlerts?: PendingParAlertRecord[] }>('/api/alerts'),
+        apiRequest<{ transactions: StockTransaction[] }>(`/api/transactions${qs}`),
+      ]);
+      setAlerts(
+        selectedSiteId ? aRes.alerts.filter((a) => !a.site_id || a.site_id === selectedSiteId) : aRes.alerts
+      );
+      const pending = aRes.pendingAlerts || [];
+      setPendingAlerts(
+        selectedSiteId ? pending.filter((p) => p.site_id === selectedSiteId) : pending
+      );
+      setTransactions(tRes.transactions);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedSiteId]);
 
   useEffect(() => {
-    setLoading(true);
-    const qs = selectedSiteId ? `?siteId=${selectedSiteId}` : '';
-    Promise.all([
-      apiRequest<{ alerts: EmailAlertRecord[] }>('/api/alerts'),
-      apiRequest<{ transactions: StockTransaction[] }>(`/api/transactions${qs}`),
-    ])
-      .then(([aRes, tRes]) => {
-        setAlerts(
-          selectedSiteId ? aRes.alerts.filter((a) => !a.site_id || a.site_id === selectedSiteId) : aRes.alerts
-        );
-        setTransactions(tRes.transactions);
-      })
-      .finally(() => setLoading(false));
-  }, [selectedSiteId]);
+    loadLogs();
+  }, [loadLogs]);
+
+  const handleSendPendingNow = async (p: PendingParAlertRecord) => {
+    setBusyItemId(p.item_id);
+    setActionMsg('');
+    try {
+      await apiRequest(`/api/alerts/pending/${p.item_id}/send-now`, { method: 'POST' });
+      setActionMsg(`Sent queued alert & processed reorder for ${p.item_title}.`);
+      await Promise.all([loadLogs(), refreshPendingCount()]);
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
+  const handleCancelPending = async (p: PendingParAlertRecord) => {
+    setBusyItemId(p.item_id);
+    setActionMsg('');
+    try {
+      await apiRequest(`/api/alerts/pending/${p.item_id}`, { method: 'DELETE' });
+      setActionMsg(`Canceled queued grace-period alert for ${p.item_title}.`);
+      await loadLogs();
+    } finally {
+      setBusyItemId(null);
+    }
+  };
 
   return (
     <div>
@@ -35,10 +73,100 @@ export const AlertsPage: React.FC = () => {
         <div>
           <h1 className="page-title">Par-Limit Email Alerts &amp; Stock Audit Log</h1>
           <p className="page-subtitle">
-            Inspect every automated low-stock warning email and full chain-of-custody quantity updates.
+            Inspect queued grace-period alerts, dispatched low-stock emails, and full chain-of-custody quantity updates.
           </p>
         </div>
       </div>
+
+      {actionMsg && (
+        <div className="alert-banner ok" style={{ marginBottom: 14 }}>
+          <span>{actionMsg}</span>
+        </div>
+      )}
+
+      {/* Queued Alerts Waiting in Grace Period */}
+      {pendingAlerts.length > 0 && (
+        <div
+          id="pending-grace-alerts-card"
+          className="card"
+          style={{
+            marginBottom: 18,
+            borderColor: '#fedf89',
+            background: '#fffcf5',
+          }}
+        >
+          <div className="card-header" style={{ background: '#fffaeb', borderBottomColor: '#fedf89' }}>
+            <h2 className="card-title" style={{ color: '#b54708' }}>
+              <Clock size={16} />
+              Queued Alerts — In Grace Window ({pendingAlerts.length})
+            </h2>
+            <span style={{ fontSize: 12, color: '#92400e' }}>
+              Auto-cancels if stock is corrected above par before scheduled send time
+            </span>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Line Item</th>
+                  <th>Stock vs. Par</th>
+                  <th>Recipient</th>
+                  <th>Scheduled Send</th>
+                  {canManage && <th style={{ textAlign: 'right' }}>Actions</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {pendingAlerts.map((p) => (
+                  <tr key={p.item_id}>
+                    <td>
+                      <div className="item-cell-title">{p.item_title}</div>
+                      <div className="item-cell-sub">
+                        <span className="mono">{p.qr_code}</span> &middot; {p.site_code} &middot; Triggered by{' '}
+                        {p.triggered_by_name}
+                      </div>
+                    </td>
+                    <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                      <strong>
+                        {p.on_hand_quantity} {p.unit_of_issue}
+                      </strong>{' '}
+                      <span style={{ color: 'var(--text-muted)' }}>(Par {p.reorder_limit})</span>
+                    </td>
+                    <td className="mono" style={{ fontSize: 12.5 }}>
+                      {p.effective_alert_email}
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap', fontSize: 12.5, color: '#b54708', fontWeight: 600 }}>
+                      {formatTimestamp(p.scheduled_send_at)}
+                    </td>
+                    {canManage && (
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <button
+                          type="button"
+                          id={`btn-send-pending-${p.item_id}`}
+                          className="btn btn-primary btn-sm"
+                          style={{ marginRight: 6 }}
+                          disabled={busyItemId === p.item_id}
+                          onClick={() => handleSendPendingNow(p)}
+                        >
+                          <Send size={13} /> Send Now
+                        </button>
+                        <button
+                          type="button"
+                          id={`btn-cancel-pending-${p.item_id}`}
+                          className="btn btn-danger-outline btn-sm"
+                          disabled={busyItemId === p.item_id}
+                          onClick={() => handleCancelPending(p)}
+                        >
+                          <Trash2 size={13} /> Cancel
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="tabs">
         <button

@@ -6,6 +6,7 @@ import type {
   InventoryItem,
   OrderRecord,
   OrderStatus,
+  PendingParAlertRecord,
   QuantityStatus,
   Site,
   StockTransaction,
@@ -56,11 +57,21 @@ interface MockItemRecord {
   barcode_value: string;
   alert_email: string;
   alert_email_sent: number;
+  last_alert_sent_at?: string | null;
   reorder_date: string | null;
   last_restock_date: string | null;
   product_image: string;
   notes: string;
   is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockPendingAlertRecord {
+  item_id: number;
+  scheduled_send_at: string;
+  triggered_by_user_id: number | null;
+  triggered_by_name: string;
   created_at: string;
   updated_at: string;
 }
@@ -100,6 +111,7 @@ interface MockState {
   orders: MockOrderRecord[];
   transactions: StockTransaction[];
   alerts: EmailAlertRecord[];
+  pendingAlerts?: MockPendingAlertRecord[];
   settings: AppSettings & { smtp_pass?: string };
   seededImagesMigrated?: boolean;
   nextSiteId: number;
@@ -929,7 +941,11 @@ function createInitialState(): MockState {
       smtp_user: '',
       smtp_pass_configured: false,
       smtp_from: 'Stanford Health Care O&P Alerts <op-inventory@stanfordhealthcare.org>',
+      alert_grace_minutes: '10',
+      alert_cooldown_hours: '24',
+      suppress_alerts_with_open_order: 'true',
     },
+    pendingAlerts: [],
     nextSiteId: 6,
     nextUserId: 6,
     nextItemId: 16,
@@ -951,6 +967,7 @@ function loadState(): MockState {
   if (!st) {
     st = createInitialState();
   }
+  let dirty = false;
   if (!st.seededImagesMigrated) {
     for (const it of st.items) {
       if (!it.product_image && SEEDED_DEVICE_IMAGES[it.qr_code]) {
@@ -958,8 +975,25 @@ function loadState(): MockState {
       }
     }
     st.seededImagesMigrated = true;
-    saveState(st);
+    dirty = true;
   }
+  if (!Array.isArray(st.pendingAlerts)) {
+    st.pendingAlerts = [];
+    dirty = true;
+  }
+  if (st.settings.alert_grace_minutes === undefined) {
+    st.settings.alert_grace_minutes = '10';
+    dirty = true;
+  }
+  if (st.settings.alert_cooldown_hours === undefined) {
+    st.settings.alert_cooldown_hours = '24';
+    dirty = true;
+  }
+  if (st.settings.suppress_alerts_with_open_order === undefined) {
+    st.settings.suppress_alerts_with_open_order = 'true';
+    dirty = true;
+  }
+  if (dirty) saveState(st);
   return st;
 }
 
@@ -1020,12 +1054,15 @@ function enrichItem(st: MockState, raw: MockItemRecord): InventoryItem {
   const openOrder = [...st.orders]
     .reverse()
     .find((o) => o.item_id === raw.id && ['pending', 'approved', 'ordered'].includes(o.status));
+  const pending = (st.pendingAlerts || []).find((p) => p.item_id === raw.id);
   const alertEmail = raw.alert_email.trim();
   const siteEmail = site.default_alert_email.trim();
   const globalEmail = st.settings.default_alert_email.trim();
 
   return {
     ...raw,
+    last_alert_sent_at: raw.last_alert_sent_at ?? null,
+    pending_alert_send_at: pending ? pending.scheduled_send_at : null,
     site_code: site.code,
     site_name: site.name,
     site_default_alert_email: siteEmail,
@@ -1108,6 +1145,217 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function getMockAlertPolicy(st: MockState) {
+  const g = Number(st.settings.alert_grace_minutes ?? '10');
+  const c = Number(st.settings.alert_cooldown_hours ?? '24');
+  const s = st.settings.suppress_alerts_with_open_order ?? 'true';
+  return {
+    graceMinutes: Number.isFinite(g) ? Math.min(120, Math.max(0, Math.round(g))) : 10,
+    cooldownHours: Number.isFinite(c) ? Math.min(168, Math.max(0, Math.round(c))) : 24,
+    suppressWithOpenOrder: s !== 'false',
+  };
+}
+
+function getMockCooldownUntilIso(lastAlertSentAt: string | null | undefined, cooldownHours: number): string | null {
+  if (!lastAlertSentAt || cooldownHours <= 0) return null;
+  const normalized = lastAlertSentAt.includes('T')
+    ? lastAlertSentAt
+    : `${lastAlertSentAt.replace(' ', 'T')}Z`;
+  const sentMs = Date.parse(normalized);
+  if (Number.isNaN(sentMs)) return null;
+  const untilMs = sentMs + cooldownHours * 60 * 60 * 1000;
+  return untilMs > Date.now() ? new Date(untilMs).toISOString() : null;
+}
+
+function cancelMockPendingAlert(st: MockState, itemId: number): boolean {
+  if (!st.pendingAlerts) st.pendingAlerts = [];
+  const before = st.pendingAlerts.length;
+  st.pendingAlerts = st.pendingAlerts.filter((p) => p.item_id !== itemId);
+  return st.pendingAlerts.length < before;
+}
+
+function finalizeMockParAlert(
+  st: MockState,
+  itemId: number,
+  actor: { id: number | null; name: string }
+) {
+  cancelMockPendingAlert(st, itemId);
+  const raw = st.items.find((i) => i.id === itemId && i.is_active === 1);
+  if (!raw) {
+    return {
+      item: null as InventoryItem | null,
+      autoOrderCreated: null as { id: number; order_number: string; requested_quantity: number } | null,
+      emailAlert: null as {
+        alertId: number;
+        recipientEmail: string;
+        subject: string;
+        deliveryStatus: 'sent' | 'logged_preview' | 'failed';
+        errorMessage: string;
+      } | null,
+      suppressionReason: null as 'open_order' | 'cooldown' | 'already_sent' | 'above_par' | null,
+      cooldownUntil: null as string | null,
+    };
+  }
+
+  if (raw.on_hand_quantity > raw.reorder_limit) {
+    saveState(st);
+    return {
+      item: enrichItem(st, raw),
+      autoOrderCreated: null,
+      emailAlert: null,
+      suppressionReason: 'above_par' as const,
+      cooldownUntil: null,
+    };
+  }
+
+  const site = st.sites.find((s) => s.id === raw.site_id) || st.sites[0];
+  const policy = getMockAlertPolicy(st);
+  const ts = nowSql();
+  const suggestedQty = Math.max(1, raw.maximum_quantity - raw.on_hand_quantity);
+  const openOrder = st.orders.find(
+    (o) => o.item_id === raw.id && ['pending', 'approved', 'ordered'].includes(o.status)
+  );
+  let orderIdForAlert: number | null = openOrder?.id ?? null;
+  let orderNumForAlert: string | null = openOrder?.order_number ?? null;
+  let autoOrderCreated: { id: number; order_number: string; requested_quantity: number } | null = null;
+  let emailAlert: {
+    alertId: number;
+    recipientEmail: string;
+    subject: string;
+    deliveryStatus: 'sent' | 'logged_preview' | 'failed';
+    errorMessage: string;
+  } | null = null;
+  let suppressionReason: 'open_order' | 'cooldown' | 'already_sent' | null = null;
+  const cooldownUntil = getMockCooldownUntilIso(raw.last_alert_sent_at, policy.cooldownHours);
+
+  if (openOrder && policy.suppressWithOpenOrder) {
+    suppressionReason = 'open_order';
+  } else {
+    if (!openOrder) {
+      const orderNumber = nextOrderNumber(st);
+      const estTotal = Number((suggestedQty * raw.unit_cost).toFixed(2));
+      const newOrder: MockOrderRecord = {
+        id: st.nextOrderId++,
+        order_number: orderNumber,
+        item_id: raw.id,
+        site_id: raw.site_id,
+        trigger_source: 'auto_par',
+        status: 'pending',
+        requested_quantity: suggestedQty,
+        approved_quantity: null,
+        received_quantity: null,
+        quantity_at_request: raw.on_hand_quantity,
+        par_limit_at_request: raw.reorder_limit,
+        vendor: raw.vendor,
+        unit_cost: raw.unit_cost,
+        estimated_total: estTotal,
+        requested_by_user_id: actor.id,
+        requested_by_name: `${actor.name} · Par Alert`,
+        reviewed_by_user_id: null,
+        reviewed_by_name: null,
+        reviewed_at: null,
+        decision_notes: '',
+        po_reference: '',
+        ordered_at: null,
+        received_at: null,
+        created_at: ts,
+        updated_at: ts,
+      };
+      st.orders.unshift(newOrder);
+      orderIdForAlert = newOrder.id;
+      orderNumForAlert = orderNumber;
+      autoOrderCreated = { id: newOrder.id, order_number: orderNumber, requested_quantity: suggestedQty };
+    }
+
+    if (cooldownUntil) {
+      suppressionReason = 'cooldown';
+    } else if (raw.alert_email_sent === 1) {
+      suppressionReason = 'already_sent';
+    } else {
+      const recipientEmail = raw.alert_email.trim() || site.default_alert_email || st.settings.default_alert_email;
+      const isOut = raw.on_hand_quantity <= 0;
+      const sev = isOut ? 'OUT OF STOCK ALERT' : 'LOW STOCK ALERT';
+      const subject = `[${sev}] ${raw.title} (${raw.on_hand_quantity} / ${raw.reorder_limit} ${raw.unit_of_issue}) — ${site.name}`;
+      const bodyText = `${raw.title} (${raw.product_number}) at ${site.name} reached ${raw.on_hand_quantity} ${raw.unit_of_issue} (Par: ${raw.reorder_limit}). Suggested reorder: ${suggestedQty} ${raw.unit_of_issue}. Order: ${orderNumForAlert}`;
+      const bodyHtml = `<div style="font-family:sans-serif;max-width:560px"><h2>${escapeHtml(sev)}</h2><p><strong>${escapeHtml(raw.title)}</strong> (<code>${escapeHtml(raw.product_number)}</code>) at <strong>${escapeHtml(site.name)}</strong> (${escapeHtml(raw.bin_location)}) reached <strong>${raw.on_hand_quantity} ${escapeHtml(raw.unit_of_issue)}</strong> (Par limit: ${raw.reorder_limit}).</p><p>Order <strong>${escapeHtml(orderNumForAlert || '')}</strong> (${suggestedQty} ${escapeHtml(raw.unit_of_issue)} from ${escapeHtml(raw.vendor)}) is awaiting approval.</p></div>`;
+      const alertId = st.nextAlertId++;
+      st.alerts.unshift({
+        id: alertId,
+        item_id: raw.id,
+        order_id: orderIdForAlert,
+        site_id: raw.site_id,
+        recipient_email: recipientEmail,
+        subject,
+        body_text: bodyText,
+        body_html: bodyHtml,
+        delivery_status: 'logged_preview',
+        error_message: 'Static GitHub Pages demo (stored in Alert Outbox preview)',
+        sent_at: ts,
+      });
+      raw.alert_email_sent = 1;
+      raw.last_alert_sent_at = new Date().toISOString();
+      emailAlert = {
+        alertId,
+        recipientEmail,
+        subject,
+        deliveryStatus: 'logged_preview',
+        errorMessage: 'Static GitHub Pages demo (stored in Alert Outbox preview)',
+      };
+    }
+  }
+
+  saveState(st);
+  return {
+    item: enrichItem(st, raw),
+    autoOrderCreated,
+    emailAlert,
+    suppressionReason,
+    cooldownUntil,
+  };
+}
+
+function processDueMockPendingAlerts(st: MockState): void {
+  if (!st.pendingAlerts || st.pendingAlerts.length === 0) return;
+  const nowMs = Date.now();
+  const due = st.pendingAlerts.filter((p) => {
+    const t = Date.parse(p.scheduled_send_at);
+    return !Number.isNaN(t) && t <= nowMs;
+  });
+  for (const p of due) {
+    finalizeMockParAlert(st, p.item_id, { id: p.triggered_by_user_id, name: p.triggered_by_name });
+  }
+}
+
+function listMockPendingAlerts(st: MockState): PendingParAlertRecord[] {
+  const globalEmail = st.settings.default_alert_email.trim();
+  const out: PendingParAlertRecord[] = [];
+  for (const p of st.pendingAlerts || []) {
+    const raw = st.items.find((i) => i.id === p.item_id && i.is_active === 1);
+    if (!raw) continue;
+    const site = st.sites.find((s) => s.id === raw.site_id) || st.sites[0];
+    out.push({
+      item_id: p.item_id,
+      scheduled_send_at: p.scheduled_send_at,
+      triggered_by_user_id: p.triggered_by_user_id,
+      triggered_by_name: p.triggered_by_name,
+      created_at: p.created_at,
+      updated_at: p.updated_at,
+      item_title: raw.title,
+      item_product_number: raw.product_number,
+      qr_code: raw.qr_code,
+      site_id: raw.site_id,
+      site_code: site.code,
+      site_name: site.name,
+      on_hand_quantity: raw.on_hand_quantity,
+      reorder_limit: raw.reorder_limit,
+      maximum_quantity: raw.maximum_quantity,
+      unit_of_issue: raw.unit_of_issue,
+      effective_alert_email: raw.alert_email.trim() || site.default_alert_email.trim() || globalEmail,
+    });
+  }
+  return out.sort((a, b) => a.scheduled_send_at.localeCompare(b.scheduled_send_at));
+}
+
 function performQuantityUpdate(
   st: MockState,
   itemId: number,
@@ -1127,7 +1375,8 @@ function performQuantityUpdate(
 
   raw.on_hand_quantity = clamped;
   raw.updated_at = ts;
-  if (delta > 0 || actionType === 'restock') {
+  // Only update last_restock_date on actual restock/order receive — not upward QR typo fixes
+  if (actionType === 'restock') {
     raw.last_restock_date = todayIso();
   }
 
@@ -1153,85 +1402,68 @@ function performQuantityUpdate(
     deliveryStatus: 'sent' | 'logged_preview' | 'failed';
     errorMessage: string;
   } | null = null;
+  let pendingAlert: { scheduledSendAt: string; graceMinutes: number; recipientEmail: string } | null = null;
+  let alertCancelled = false;
+  let suppressionReason: 'open_order' | 'cooldown' | 'already_sent' | null = null;
+  let cooldownUntil: string | null = null;
 
   if (clamped > raw.reorder_limit) {
-    if (raw.alert_email_sent === 1) {
+    alertCancelled = cancelMockPendingAlert(st, raw.id);
+    if (actionType === 'restock') {
+      raw.alert_email_sent = 0;
+      raw.last_alert_sent_at = null;
+    } else if (raw.alert_email_sent === 1) {
       raw.alert_email_sent = 0;
     }
   } else {
     parTriggered = true;
-    const suggestedQty = Math.max(1, raw.maximum_quantity - clamped);
+    const policy = getMockAlertPolicy(st);
     const openOrder = st.orders.find(
       (o) => o.item_id === raw.id && ['pending', 'approved', 'ordered'].includes(o.status)
     );
-    let orderIdForAlert: number | null = openOrder?.id ?? null;
-    let orderNumForAlert: string | null = openOrder?.order_number ?? null;
+    cooldownUntil = getMockCooldownUntilIso(raw.last_alert_sent_at, policy.cooldownHours);
 
-    if (!openOrder) {
-      const orderNumber = nextOrderNumber(st);
-      const estTotal = Number((suggestedQty * raw.unit_cost).toFixed(2));
-      const newOrder: MockOrderRecord = {
-        id: st.nextOrderId++,
-        order_number: orderNumber,
-        item_id: raw.id,
-        site_id: raw.site_id,
-        trigger_source: 'auto_par',
-        status: 'pending',
-        requested_quantity: suggestedQty,
-        approved_quantity: null,
-        received_quantity: null,
-        quantity_at_request: clamped,
-        par_limit_at_request: raw.reorder_limit,
-        vendor: raw.vendor,
-        unit_cost: raw.unit_cost,
-        estimated_total: estTotal,
-        requested_by_user_id: actor.id,
-        requested_by_name: `${actor.name} · Par Alert`,
-        reviewed_by_user_id: null,
-        reviewed_by_name: null,
-        reviewed_at: null,
-        decision_notes: '',
-        po_reference: '',
-        ordered_at: null,
-        received_at: null,
-        created_at: ts,
-        updated_at: ts,
+    if (openOrder && policy.suppressWithOpenOrder) {
+      cancelMockPendingAlert(st, raw.id);
+      suppressionReason = 'open_order';
+    } else if (cooldownUntil) {
+      cancelMockPendingAlert(st, raw.id);
+      suppressionReason = 'cooldown';
+    } else if (raw.alert_email_sent === 1) {
+      cancelMockPendingAlert(st, raw.id);
+      suppressionReason = 'already_sent';
+    } else if (policy.graceMinutes > 0) {
+      if (!st.pendingAlerts) st.pendingAlerts = [];
+      const existingPending = st.pendingAlerts.find((p) => p.item_id === raw.id);
+      const scheduledSendAt =
+        existingPending?.scheduled_send_at ??
+        new Date(Date.now() + policy.graceMinutes * 60 * 1000).toISOString();
+      if (existingPending) {
+        existingPending.triggered_by_user_id = actor.id;
+        existingPending.triggered_by_name = actor.name;
+        existingPending.updated_at = ts;
+      } else {
+        st.pendingAlerts.push({
+          item_id: raw.id,
+          scheduled_send_at: scheduledSendAt,
+          triggered_by_user_id: actor.id,
+          triggered_by_name: actor.name,
+          created_at: ts,
+          updated_at: ts,
+        });
+      }
+      pendingAlert = {
+        scheduledSendAt,
+        graceMinutes: policy.graceMinutes,
+        recipientEmail: raw.alert_email.trim() || site.default_alert_email || st.settings.default_alert_email,
       };
-      st.orders.unshift(newOrder);
-      orderIdForAlert = newOrder.id;
-      orderNumForAlert = orderNumber;
-      autoOrderCreated = { id: newOrder.id, order_number: orderNumber, requested_quantity: suggestedQty };
-    }
-
-    if (raw.alert_email_sent === 0) {
-      const recipientEmail = raw.alert_email.trim() || site.default_alert_email || st.settings.default_alert_email;
-      const isOut = clamped <= 0;
-      const sev = isOut ? 'OUT OF STOCK ALERT' : 'LOW STOCK ALERT';
-      const subject = `[${sev}] ${raw.title} (${clamped} / ${raw.reorder_limit} ${raw.unit_of_issue}) — ${site.name}`;
-      const bodyText = `${raw.title} (${raw.product_number}) at ${site.name} reached ${clamped} ${raw.unit_of_issue} (Par: ${raw.reorder_limit}). Suggested reorder: ${suggestedQty} ${raw.unit_of_issue}. Order: ${orderNumForAlert}`;
-      const bodyHtml = `<div style="font-family:sans-serif;max-width:560px"><h2>${escapeHtml(sev)}</h2><p><strong>${escapeHtml(raw.title)}</strong> (<code>${escapeHtml(raw.product_number)}</code>) at <strong>${escapeHtml(site.name)}</strong> (${escapeHtml(raw.bin_location)}) reached <strong>${clamped} ${escapeHtml(raw.unit_of_issue)}</strong> (Par limit: ${raw.reorder_limit}).</p><p>Order <strong>${escapeHtml(orderNumForAlert || '')}</strong> (${suggestedQty} ${escapeHtml(raw.unit_of_issue)} from ${escapeHtml(raw.vendor)}) is awaiting approval.</p></div>`;
-      const alertId = st.nextAlertId++;
-      st.alerts.unshift({
-        id: alertId,
-        item_id: raw.id,
-        order_id: orderIdForAlert,
-        site_id: raw.site_id,
-        recipient_email: recipientEmail,
-        subject,
-        body_text: bodyText,
-        body_html: bodyHtml,
-        delivery_status: 'logged_preview',
-        error_message: 'Static GitHub Pages demo (stored in Alert Outbox preview)',
-        sent_at: ts,
-      });
-      raw.alert_email_sent = 1;
-      emailAlert = {
-        alertId,
-        recipientEmail,
-        subject,
-        deliveryStatus: 'logged_preview',
-        errorMessage: 'Static GitHub Pages demo (stored in Alert Outbox preview)',
-      };
+    } else {
+      const finalized = finalizeMockParAlert(st, raw.id, actor);
+      autoOrderCreated = finalized.autoOrderCreated;
+      emailAlert = finalized.emailAlert;
+      suppressionReason =
+        finalized.suppressionReason === 'above_par' ? null : finalized.suppressionReason;
+      cooldownUntil = finalized.cooldownUntil;
     }
   }
 
@@ -1244,6 +1476,10 @@ function performQuantityUpdate(
     parTriggered,
     autoOrderCreated,
     emailAlert,
+    pendingAlert,
+    alertCancelled,
+    suppressionReason,
+    cooldownUntil,
   };
 }
 
@@ -1262,6 +1498,7 @@ export async function handleMockApi<T>(path: string, options: RequestInit = {}):
   const params = new URLSearchParams(queryStr);
   const body = parseJsonBody(options.body);
   const st = loadState();
+  processDueMockPendingAlerts(st);
   const user = getCurrentUser(st);
 
   // ---------- AUTH ----------
@@ -1583,7 +1820,10 @@ export async function handleMockApi<T>(path: string, options: RequestInit = {}):
       if (body.alert_email !== undefined) raw.alert_email = String(body.alert_email).trim();
       if (body.product_image !== undefined) raw.product_image = String(body.product_image).trim();
       if (body.notes !== undefined) raw.notes = String(body.notes).trim();
-      if (raw.on_hand_quantity > raw.reorder_limit) raw.alert_email_sent = 0;
+      if (raw.on_hand_quantity > raw.reorder_limit) {
+        raw.alert_email_sent = 0;
+        cancelMockPendingAlert(st, raw.id);
+      }
       raw.updated_at = nowSql();
       saveState(st);
       const base = (st.settings.public_base_url || getDefaultPublicBaseUrl()).replace(/\/+$/, '');
@@ -1905,7 +2145,32 @@ export async function handleMockApi<T>(path: string, options: RequestInit = {}):
 
   // ---------- ALERTS & TRANSACTIONS ----------
   if (pathname === '/api/alerts' && method === 'GET') {
-    return { alerts: st.alerts.map((a) => enrichAlert(st, a)) } as T;
+    return {
+      alerts: st.alerts.map((a) => enrichAlert(st, a)),
+      pendingAlerts: listMockPendingAlerts(st),
+    } as T;
+  }
+  const pendingSendMatch = pathname.match(/^\/api\/alerts\/pending\/(\d+)\/send-now$/);
+  if (pendingSendMatch && method === 'POST') {
+    if (!user) throw httpError('Authentication required.', 401);
+    if (user.role !== 'admin' && user.role !== 'approver') {
+      throw httpError('Admin or Approver role required.', 403);
+    }
+    const itemId = Number(pendingSendMatch[1]);
+    const res = finalizeMockParAlert(st, itemId, user);
+    if (!res.item) throw httpError('Inventory item not found.', 404);
+    return { ok: true, ...res } as T;
+  }
+  const pendingCancelMatch = pathname.match(/^\/api\/alerts\/pending\/(\d+)$/);
+  if (pendingCancelMatch && method === 'DELETE') {
+    if (!user) throw httpError('Authentication required.', 401);
+    if (user.role !== 'admin' && user.role !== 'approver') {
+      throw httpError('Admin or Approver role required.', 403);
+    }
+    const itemId = Number(pendingCancelMatch[1]);
+    const cancelled = cancelMockPendingAlert(st, itemId);
+    saveState(st);
+    return { ok: true, cancelled } as T;
   }
   if (pathname === '/api/alerts/test' && method === 'POST') {
     const email = String(body.recipient_email || st.settings.default_alert_email).trim();
@@ -1976,6 +2241,21 @@ export async function handleMockApi<T>(path: string, options: RequestInit = {}):
       if (body[k] !== undefined) {
         st.settings[k] = String(body[k]).trim();
       }
+    }
+    if (body.alert_grace_minutes !== undefined) {
+      const n = Number(body.alert_grace_minutes);
+      st.settings.alert_grace_minutes = String(Number.isFinite(n) ? Math.min(120, Math.max(0, Math.round(n))) : 10);
+    }
+    if (body.alert_cooldown_hours !== undefined) {
+      const n = Number(body.alert_cooldown_hours);
+      st.settings.alert_cooldown_hours = String(Number.isFinite(n) ? Math.min(168, Math.max(0, Math.round(n))) : 24);
+    }
+    if (body.suppress_alerts_with_open_order !== undefined) {
+      st.settings.suppress_alerts_with_open_order =
+        body.suppress_alerts_with_open_order === false ||
+        String(body.suppress_alerts_with_open_order).trim().toLowerCase() === 'false'
+          ? 'false'
+          : 'true';
     }
     if (body.smtp_pass && String(body.smtp_pass).trim()) {
       st.settings.smtp_pass_configured = true;

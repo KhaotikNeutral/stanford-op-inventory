@@ -329,10 +329,93 @@ export const SettingsPage: React.FC = () => {
                       onChange={(e) => setSettings({ ...settings, smtp_from: e.target.value })}
                     />
                   </div>
+
+                  {/* Low-Stock Alert Anti-Spam Policy */}
+                  <div
+                    className="form-field full"
+                    style={{
+                      marginTop: 6,
+                      paddingTop: 14,
+                      borderTop: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                      Low-Stock Alert Anti-Spam Protection
+                    </div>
+                    <div className="form-help" style={{ marginTop: 2 }}>
+                      Prevent duplicate emails and bogus orders when staff accidentally enter a wrong count and correct it shortly after.
+                    </div>
+                  </div>
+                  <div className="form-field">
+                    <label className="form-label" htmlFor="setting-alert-grace">
+                      Grace Period Before Sending (Minutes)
+                    </label>
+                    <input
+                      id="setting-alert-grace"
+                      type="number"
+                      min={0}
+                      max={120}
+                      className="input mono"
+                      disabled={!isAdmin}
+                      value={settings.alert_grace_minutes ?? '10'}
+                      onChange={(e) => setSettings({ ...settings, alert_grace_minutes: e.target.value })}
+                    />
+                    <span className="form-help">
+                      Delays both the email alert and auto-pending order so quick typos self-cancel (0 = send immediately).
+                    </span>
+                  </div>
+                  <div className="form-field">
+                    <label className="form-label" htmlFor="setting-alert-cooldown">
+                      Per-Item Alert Cooldown (Hours)
+                    </label>
+                    <input
+                      id="setting-alert-cooldown"
+                      type="number"
+                      min={0}
+                      max={168}
+                      className="input mono"
+                      disabled={!isAdmin}
+                      value={settings.alert_cooldown_hours ?? '24'}
+                      onChange={(e) => setSettings({ ...settings, alert_cooldown_hours: e.target.value })}
+                    />
+                    <span className="form-help">
+                      Max 1 alert email per item during this window (resets immediately when a refill order is received).
+                    </span>
+                  </div>
+                  <div className="form-field full">
+                    <label
+                      htmlFor="setting-suppress-open-order"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 9,
+                        cursor: isAdmin ? 'pointer' : 'default',
+                        fontSize: 13.5,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <input
+                        id="setting-suppress-open-order"
+                        type="checkbox"
+                        disabled={!isAdmin}
+                        checked={(settings.suppress_alerts_with_open_order ?? 'true') !== 'false'}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            suppress_alerts_with_open_order: e.target.checked ? 'true' : 'false',
+                          })
+                        }
+                      />
+                      <span>Suppress new low-stock alert emails while a refill order is already open</span>
+                    </label>
+                    <span className="form-help">
+                      Prevents repeat emails when stock bounces while a Pending, Approved, or Ordered refill is in progress.
+                    </span>
+                  </div>
                 </div>
                 {isAdmin && (
                   <div style={{ marginTop: 18 }}>
-                    <button type="submit" className="btn btn-primary">
+                    <button type="submit" id="btn-save-server-settings" className="btn btn-primary">
                       Save Server Settings
                     </button>
                   </div>

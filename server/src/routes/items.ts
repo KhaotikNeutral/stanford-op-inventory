@@ -14,6 +14,7 @@ import {
   verifyStaffPin,
 } from '../middleware/auth.js';
 import {
+  cancelPendingParAlert,
   generateQrCodeForSite,
   getItemByCode,
   getItemById,
@@ -389,7 +390,10 @@ itemsRouter.put('/:id', requireRole('admin', 'approver'), (req, res) => {
   );
 
   const updated = getItemById(id)!;
-  res.json({ item: updated, scanUrl: getScanUrlForQr(updated.qr_code) });
+  if (nextOnHand > nextReorderLimit) {
+    cancelPendingParAlert(id);
+  }
+  res.json({ item: getItemById(id) ?? updated, scanUrl: getScanUrlForQr(updated.qr_code) });
 });
 
 // Upload / replace product image (Admin & Approver only)

@@ -21,6 +21,9 @@ export function seedDatabaseIfEmpty(): void {
     smtp_user: config.smtp.user,
     smtp_pass: config.smtp.pass,
     smtp_from: config.smtp.from,
+    alert_grace_minutes: '10',
+    alert_cooldown_hours: '24',
+    suppress_alerts_with_open_order: 'true',
   };
 
   for (const [k, v] of Object.entries(defaultSettings)) {

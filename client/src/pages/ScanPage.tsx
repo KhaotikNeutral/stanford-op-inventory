@@ -18,8 +18,11 @@ import {
   Image as ImageIcon,
   ZoomIn,
   X,
+  Clock,
+  Calendar,
+  PackageCheck,
 } from 'lucide-react';
-import { apiRequest, resolveImageUrl } from '../api';
+import { apiRequest, formatDateOnly, formatTimestamp, resolveImageUrl } from '../api';
 import type { InventoryItem, QuantityUpdateResponse, Site } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { StockMeter, StockStatusBadge } from '../components/StockBadges';
@@ -486,6 +489,37 @@ export const ScanPage: React.FC = () => {
               {item.unit_of_issue}
             </span>
           </div>
+          {updateResult.alertCancelled && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 }}>
+              <Clock size={15} />
+              <span>Pending low-stock alert &amp; reorder were automatically canceled.</span>
+            </div>
+          )}
+          {updateResult.pendingAlert && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 }}>
+              <Clock size={15} />
+              <span>
+                Low-stock alert &amp; reorder queued for <strong>{updateResult.pendingAlert.recipientEmail}</strong> —
+                will send in {updateResult.pendingAlert.graceMinutes} min if stock stays at or below par (
+                {item.reorder_limit} {item.unit_of_issue}). Update above par before then to cancel automatically.
+              </span>
+            </div>
+          )}
+          {updateResult.suppressionReason === 'open_order' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 }}>
+              <ClipboardList size={15} />
+              <span>A refill order is already open for this item — duplicate low-stock email suppressed.</span>
+            </div>
+          )}
+          {updateResult.suppressionReason === 'cooldown' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 }}>
+              <Clock size={15} />
+              <span>
+                Recent low-stock alert already sent — duplicate email suppressed during cooldown
+                {updateResult.cooldownUntil ? ` (until ${formatTimestamp(updateResult.cooldownUntil)})` : ''}.
+              </span>
+            </div>
+          )}
           {updateResult.emailAlert && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 }}>
               <Mail size={15} />
@@ -686,9 +720,13 @@ export const ScanPage: React.FC = () => {
                     At or Below Par Limit ({item.reorder_limit} {item.unit_of_issue})
                   </strong>
                   <div style={{ fontSize: 12.5, marginTop: 2 }}>
-                    {item.alert_email_sent === 0
-                      ? `Saving will automatically email ${item.effective_alert_email} and queue a reorder request.`
-                      : `Low-stock alert already sent for this cycle (resets once replenished above ${item.reorder_limit} ${item.unit_of_issue}).`}
+                    {item.open_order_status
+                      ? `A refill order is already ${item.open_order_status} for this item — duplicate low-stock emails are suppressed.`
+                      : item.pending_alert_send_at
+                        ? `Low-stock alert already queued (scheduled for ${formatTimestamp(item.pending_alert_send_at)}). Correct count above ${item.reorder_limit} ${item.unit_of_issue} before then to cancel.`
+                        : item.alert_email_sent === 0
+                          ? `Saving will queue a low-stock alert for ${item.effective_alert_email} and reorder request after the grace period.`
+                          : `Low-stock alert already sent for this cycle (resets once restocked above ${item.reorder_limit} ${item.unit_of_issue}).`}
                   </div>
                 </div>
               </div>
@@ -716,6 +754,60 @@ export const ScanPage: React.FC = () => {
       <Link to="/scan" className="btn btn-secondary" style={{ width: '100%' }}>
         <ArrowLeft size={16} /> Scan or Search Another Item
       </Link>
+
+      {/* Bottom Read-Only Refill & Restock History Footer */}
+      <div
+        id="scan-refill-dates-footer"
+        className="card"
+        style={{ marginTop: 14, padding: '12px 14px' }}
+      >
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 11,
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                letterSpacing: '0.03em',
+                color: 'var(--text-muted)',
+              }}
+            >
+              <Calendar size={12} /> Last Ordered (Refill)
+            </div>
+            <div
+              id="scan-last-ordered-date"
+              style={{ fontSize: 13.5, fontWeight: 700, marginTop: 3, color: 'var(--text-primary)' }}
+            >
+              {item.reorder_date ? formatDateOnly(item.reorder_date) : 'Not ordered yet'}
+            </div>
+          </div>
+          <div style={{ borderLeft: '1px solid var(--border-subtle)', paddingLeft: 12 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 11,
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                letterSpacing: '0.03em',
+                color: 'var(--text-muted)',
+              }}
+            >
+              <PackageCheck size={12} /> Last Restocked
+            </div>
+            <div
+              id="scan-last-restocked-date"
+              style={{ fontSize: 13.5, fontWeight: 700, marginTop: 3, color: 'var(--text-primary)' }}
+            >
+              {item.last_restock_date ? formatDateOnly(item.last_restock_date) : 'Not restocked yet'}
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Read-only Device Image Zoom Lightbox */}
       {zoomOpen && deviceImgSrc && (

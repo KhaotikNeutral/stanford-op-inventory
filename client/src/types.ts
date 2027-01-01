@@ -43,6 +43,8 @@ export interface InventoryItem {
   alert_email: string;
   effective_alert_email: string;
   alert_email_sent: number;
+  last_alert_sent_at: string | null;
+  pending_alert_send_at: string | null;
   reorder_date: string | null;
   last_restock_date: string | null;
   product_image: string;
@@ -133,6 +135,26 @@ export interface EmailAlertRecord {
   site_name?: string;
 }
 
+export interface PendingParAlertRecord {
+  item_id: number;
+  scheduled_send_at: string;
+  triggered_by_user_id: number | null;
+  triggered_by_name: string;
+  created_at: string;
+  updated_at: string;
+  item_title: string;
+  item_product_number: string;
+  qr_code: string;
+  site_id: number;
+  site_code: string;
+  site_name: string;
+  on_hand_quantity: number;
+  reorder_limit: number;
+  maximum_quantity: number;
+  unit_of_issue: string;
+  effective_alert_email: string;
+}
+
 export interface QuantityUpdateResponse {
   item: InventoryItem;
   previousQuantity: number;
@@ -147,6 +169,14 @@ export interface QuantityUpdateResponse {
     deliveryStatus: 'sent' | 'logged_preview' | 'failed';
     errorMessage: string;
   } | null;
+  pendingAlert?: {
+    scheduledSendAt: string;
+    graceMinutes: number;
+    recipientEmail: string;
+  } | null;
+  alertCancelled?: boolean;
+  suppressionReason?: 'open_order' | 'cooldown' | 'already_sent' | null;
+  cooldownUntil?: string | null;
 }
 
 export interface DashboardData {
@@ -184,6 +214,9 @@ export interface AppSettings {
   smtp_user: string;
   smtp_pass_configured: boolean;
   smtp_from: string;
+  alert_grace_minutes: string;
+  alert_cooldown_hours: string;
+  suppress_alerts_with_open_order: string;
 }
 
 export interface UserAccount {

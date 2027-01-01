@@ -147,7 +147,24 @@ function initSchema(db: DatabaseSync): void {
       value TEXT NOT NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS pending_par_alerts (
+      item_id INTEGER PRIMARY KEY REFERENCES inventory_items(id) ON DELETE CASCADE,
+      scheduled_send_at TEXT NOT NULL,
+      triggered_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      triggered_by_name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pending_par_send_at ON pending_par_alerts(scheduled_send_at);
   `);
+
+  // Idempotent migration for existing databases: add last_alert_sent_at column to inventory_items
+  const cols = db.prepare(`PRAGMA table_info(inventory_items)`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'last_alert_sent_at')) {
+    db.exec(`ALTER TABLE inventory_items ADD COLUMN last_alert_sent_at TEXT`);
+  }
 }
 
 export function getSetting(key: string, fallback = ''): string {

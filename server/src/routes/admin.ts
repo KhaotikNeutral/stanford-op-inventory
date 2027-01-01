@@ -3,7 +3,13 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { getDb, getAllSettings, setSetting } from '../db/database.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
-import { listItems } from '../services/inventoryService.js';
+import {
+  cancelPendingParAlert,
+  finalizeParAlertForItem,
+  listItems,
+  listPendingParAlerts,
+  processDuePendingParAlerts,
+} from '../services/inventoryService.js';
 import { dispatchEmail } from '../services/emailService.js';
 
 export const adminRouter = Router();
@@ -382,7 +388,8 @@ adminRouter.delete('/users/:id', requireRole('admin'), (req, res) => {
 });
 
 // Alert Logs & SMTP Test
-adminRouter.get('/alerts', requireAuth, (req, res) => {
+adminRouter.get('/alerts', requireAuth, async (req, res) => {
+  await processDuePendingParAlerts();
   const db = getDb();
   const limit = Math.min(200, Math.max(10, Number(req.query.limit || 60)));
   const alerts = db
@@ -396,7 +403,36 @@ adminRouter.get('/alerts', requireAuth, (req, res) => {
        ORDER BY a.id DESC LIMIT ?`
     )
     .all(limit);
-  res.json({ alerts });
+  const pendingAlerts = listPendingParAlerts();
+  res.json({ alerts, pendingAlerts });
+});
+
+adminRouter.post('/alerts/pending/:itemId/send-now', requireRole('admin', 'approver'), async (req, res) => {
+  const itemId = Number(req.params.itemId);
+  if (Number.isNaN(itemId) || itemId <= 0) {
+    res.status(400).json({ error: 'Invalid item ID.' });
+    return;
+  }
+  const result = await finalizeParAlertForItem({
+    itemId,
+    userId: req.user?.id ?? null,
+    actorName: req.user?.name ?? 'Admin Override',
+  });
+  if (!result.item) {
+    res.status(404).json({ error: 'Inventory item not found.' });
+    return;
+  }
+  res.json({ ok: true, ...result });
+});
+
+adminRouter.delete('/alerts/pending/:itemId', requireRole('admin', 'approver'), (req, res) => {
+  const itemId = Number(req.params.itemId);
+  if (Number.isNaN(itemId) || itemId <= 0) {
+    res.status(400).json({ error: 'Invalid item ID.' });
+    return;
+  }
+  const cancelled = cancelPendingParAlert(itemId);
+  res.json({ ok: true, cancelled });
 });
 
 adminRouter.post('/alerts/test', requireRole('admin', 'approver'), async (req, res) => {
@@ -454,6 +490,9 @@ adminRouter.get('/settings', requireRole('admin', 'approver'), (_req, res) => {
       smtp_user: all.smtp_user || '',
       smtp_pass_configured: Boolean(all.smtp_pass && all.smtp_pass.length > 0),
       smtp_from: all.smtp_from || '',
+      alert_grace_minutes: all.alert_grace_minutes ?? '10',
+      alert_cooldown_hours: all.alert_cooldown_hours ?? '24',
+      suppress_alerts_with_open_order: all.suppress_alerts_with_open_order ?? 'true',
     },
   });
 });
@@ -469,6 +508,9 @@ adminRouter.put('/settings', requireRole('admin'), (req, res) => {
     'smtp_user',
     'smtp_pass',
     'smtp_from',
+    'alert_grace_minutes',
+    'alert_cooldown_hours',
+    'suppress_alerts_with_open_order',
   ];
 
   const body = req.body as Record<string, unknown>;
@@ -476,6 +518,23 @@ adminRouter.put('/settings', requireRole('admin'), (req, res) => {
     if (body[key] !== undefined) {
       if (key === 'smtp_pass' && body[key] === '') {
         // Leave existing password unchanged unless explicitly replaced
+        continue;
+      }
+      if (key === 'alert_grace_minutes') {
+        const n = Number(body[key]);
+        const clamped = Number.isFinite(n) ? Math.min(120, Math.max(0, Math.round(n))) : 10;
+        setSetting(key, String(clamped));
+        continue;
+      }
+      if (key === 'alert_cooldown_hours') {
+        const n = Number(body[key]);
+        const clamped = Number.isFinite(n) ? Math.min(168, Math.max(0, Math.round(n))) : 24;
+        setSetting(key, String(clamped));
+        continue;
+      }
+      if (key === 'suppress_alerts_with_open_order') {
+        const boolVal = body[key] === false || String(body[key]).trim().toLowerCase() === 'false' ? 'false' : 'true';
+        setSetting(key, boolVal);
         continue;
       }
       setSetting(key, String(body[key]).trim());

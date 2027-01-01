@@ -12,6 +12,7 @@ import { authRouter } from './routes/auth.js';
 import { itemsRouter } from './routes/items.js';
 import { ordersRouter } from './routes/orders.js';
 import { adminRouter } from './routes/admin.js';
+import { processDuePendingParAlerts } from './services/inventoryService.js';
 
 // Initialize SQLite database & seed default O&P data if fresh
 getDb();
@@ -68,4 +69,15 @@ app.use((err: Error, _req: express.Request, res: express.Response, _next: expres
 
 app.listen(config.port, '0.0.0.0', () => {
   console.log(`O&P Central Inventory Server listening on http://0.0.0.0:${config.port}`);
+
+  // Process any overdue grace-period par alerts after startup and every 15 seconds
+  processDuePendingParAlerts().catch((err) => {
+    console.error('[ParAlertSweep] Startup sweep error:', err);
+  });
+  const sweepTimer = setInterval(() => {
+    processDuePendingParAlerts().catch((err) => {
+      console.error('[ParAlertSweep] Interval sweep error:', err);
+    });
+  }, 15_000);
+  sweepTimer.unref();
 });
